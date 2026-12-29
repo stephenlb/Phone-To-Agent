@@ -1,0 +1,33 @@
+import { Stack } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
+import { useEffect } from 'react';
+import { showError } from '../lib/dialogs';
+import { initStore, useStore } from '../lib/store';
+import { useTheme } from '../lib/theme';
+
+export default function Layout() {
+  const theme = useTheme();
+  const { ready } = useStore();
+  useEffect(() => {
+    initStore().catch((error) => showError('Could not open your data', error));
+  }, []);
+  if (!ready) return null;
+  return (
+    <>
+      <StatusBar style="auto" />
+      <Stack
+        screenOptions={{
+          headerStyle: { backgroundColor: theme.background },
+          headerTintColor: theme.accent,
+          headerTitleStyle: { color: theme.text },
+          headerShadowVisible: false,
+          contentStyle: { backgroundColor: theme.background },
+        }}
+      >
+        <Stack.Screen name="index" options={{ title: 'Agents' }} />
+        <Stack.Screen name="pair" options={{ title: 'Pair a computer', presentation: 'modal' }} />
+        <Stack.Screen name="chat/[id]" options={{ title: '' }} />
+      </Stack>
+    </>
+  );
+}

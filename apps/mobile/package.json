@@ -1,9 +1,10 @@
 {
   "name": "@phone-to-agent/mobile",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "main": "index.ts",
   "dependencies": {
     "@blocks-network/sdk": "1.0.23",
+    "@phone-to-agent/client": "*",
     "@phone-to-agent/protocol": "*",
     "@react-native-async-storage/async-storage": "2.2.0",
     "expo": "~58.1.5",
@@ -30,7 +31,8 @@
     "start": "expo start",
     "android": "expo start --android",
     "ios": "expo start --ios",
-    "web": "expo start --web"
+    "web": "expo start --web",
+    "typecheck": "tsc --noEmit"
   },
   "private": true
 }
