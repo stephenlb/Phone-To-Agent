@@ -59,7 +59,7 @@ type Success<Op> = Extract<BridgeResult, { ok: true; op: Op }>;
 type Failure = Extract<BridgeResult, { ok: false }>;
 export type ChatResult = Success<'chat'> | Failure;
 
-const OFFLINE_AFTER_MS = 20_000;
+const OFFLINE_AFTER_MS = 40_000;
 
 export class Connection {
   private readonly credentials: Credentials;

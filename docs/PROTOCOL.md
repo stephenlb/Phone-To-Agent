@@ -29,7 +29,7 @@ Each request is one Blocks task.
 - The number of result chunks is authenticated, so a shortened reply is detected.
 - Permission requests travel as encrypted live events, and answers as separate requests. Only the phone that started the
   chat can see or answer them, once. Characters that could disguise a command are shown as codes.
-- If the bridge does not acknowledge within 20 seconds, the phone cancels, so that an old message does not run later.
+- If the bridge does not acknowledge within 40 seconds, the phone cancels, so that an old message does not run later.
 
 ## What is protected
 

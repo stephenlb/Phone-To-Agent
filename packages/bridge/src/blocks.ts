@@ -3,7 +3,8 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { AgentCard } from '@blocks-network/sdk';
+import { setTimeout as sleep } from 'node:timers/promises';
+import type { AgentCard, AgentInstanceHandle } from '@blocks-network/sdk';
 import type { BridgeServer } from './server.ts';
 import type { Config } from './store.ts';
 
@@ -92,6 +93,26 @@ export function registerAgent(agentName: string, apiKey: string): void {
   });
 }
 
+/**
+ * The SDK returns before it can receive tasks, and tasks sent in between arrive
+ * about 20 seconds late. It also only logs it if connecting fails.
+ */
+async function waitUntilReachable(pubnub: AgentInstanceHandle['pubnub']): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Could not connect to Blocks. Check the internet connection.')), 30_000);
+    const listener = {
+      status: ({ category }: { category?: string }) => {
+        if (category !== 'PNConnectedCategory') return;
+        clearTimeout(timer);
+        pubnub.removeListener(listener);
+        resolve();
+      },
+    };
+    pubnub.addListener(listener);
+  });
+  await sleep(500); // lets Blocks notice
+}
+
 /** Goes online. Resolves with a function that disconnects. */
 export async function connect(config: Config, server: BridgeServer): Promise<() => void> {
   process.env.BLOCKS_API_KEY = config.apiKey; // the SDK only reads it from here
@@ -115,5 +136,11 @@ export async function connect(config: Config, server: BridgeServer): Promise<() 
       }
     },
   });
+  try {
+    await waitUntilReachable(instance.pubnub);
+  } catch (error) {
+    instance.stop();
+    throw error;
+  }
   return () => instance.stop();
 }
