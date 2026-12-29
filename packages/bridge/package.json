@@ -1,0 +1,12 @@
+{
+  "name": "@phone-to-agent/bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": { "phone-to-agent": "src/cli.ts" },
+  "dependencies": {
+    "@blocks-network/sdk": "1.0.23",
+    "@phone-to-agent/protocol": "*",
+    "qrcode-terminal": "^0.12.0"
+  }
+}

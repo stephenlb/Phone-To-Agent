@@ -1,0 +1,11 @@
+{
+  "name": "@phone-to-agent/client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@blocks-network/sdk": "1.0.23",
+    "@phone-to-agent/protocol": "*"
+  }
+}

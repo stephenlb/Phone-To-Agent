@@ -1,0 +1,23 @@
+{
+  "name": "phone-to-agent-monorepo",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "bridge": "node packages/bridge/src/cli.ts",
+    "mobile": "npm --workspace apps/mobile start",
+    "test": "node --test \"packages/*/test/*.test.ts\"",
+    "test:live": "node packages/bridge/test/live.ts",
+    "typecheck": "tsc -p tsconfig.json && tsc -p apps/mobile/tsconfig.json"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "~6.0.3"
+  }
+}

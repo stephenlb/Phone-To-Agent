@@ -1,0 +1,218 @@
+/** Phone side of the protocol: talks to one paired computer through Blocks. */
+import { TaskClient, textPart, type TaskSession } from '@blocks-network/sdk';
+import {
+  type AgentInfo,
+  type BridgeEvent,
+  type BridgeRequest,
+  type BridgeResult,
+  decodePairingCode,
+  deriveDeviceKey,
+  EventOpener,
+  fromBase64Url,
+  generateKeyPair,
+  openResult,
+  type SealedEvent,
+  sealRequest,
+  toBase64Url,
+} from '@phone-to-agent/protocol';
+
+/** Everything needed to reach a paired computer. Secret. */
+export interface Credentials {
+  agentName: string;
+  apiKey: string;
+  deviceId: string;
+  /** base64url device key. */
+  key: string;
+}
+
+/** Identifies a running request, so it can be picked up again after the app was closed. */
+export interface PendingRequest {
+  taskId: string;
+  requestId: string;
+}
+
+export class OfflineError extends Error {
+  constructor() {
+    super('The computer is not responding. Check that it is awake and "phone-to-agent start" is running.');
+    this.name = 'OfflineError';
+  }
+}
+
+export class StoppedError extends Error {
+  constructor() {
+    super('Stopped.');
+    this.name = 'StoppedError';
+  }
+}
+
+export interface ChatOptions {
+  agentId: string;
+  text: string;
+  conversationId?: string;
+  signal?: AbortSignal;
+  onEvent?: (event: BridgeEvent) => void;
+  onSent?: (pending: PendingRequest) => void;
+}
+
+type Success<Op> = Extract<BridgeResult, { ok: true; op: Op }>;
+type Failure = Extract<BridgeResult, { ok: false }>;
+export type ChatResult = Success<'chat'> | Failure;
+
+const OFFLINE_AFTER_MS = 20_000;
+
+export class Connection {
+  private readonly credentials: Credentials;
+  private readonly key: Uint8Array;
+  private client: Promise<TaskClient> | undefined;
+
+  constructor(credentials: Credentials) {
+    this.credentials = credentials;
+    this.key = fromBase64Url(credentials.key);
+  }
+
+  async info(): Promise<Success<'info'>> {
+    return this.expect('info', await this.request({ op: 'info' }));
+  }
+
+  async claim(publicKey: string, deviceName: string): Promise<Success<'claim'>> {
+    return this.expect('claim', await this.request({ op: 'claim', publicKey, deviceName }));
+  }
+
+  async unpair(): Promise<void> {
+    this.expect('unpair', await this.request({ op: 'unpair' }));
+  }
+
+  async chat(options: ChatOptions): Promise<ChatResult> {
+    const { agentId, text, conversationId } = options;
+    const result = await this.request({ op: 'chat', agentId, text, conversationId }, options);
+    return result.ok ? this.expect('chat', result) : result;
+  }
+
+  /** Waits for a request that was sent earlier, possibly by a previous run of the app. */
+  async resume(pending: PendingRequest, signal?: AbortSignal): Promise<ChatResult> {
+    const client = await this.getClient();
+    const session = await client.connect({ taskId: pending.taskId });
+    const result = await this.finish(session, pending.requestId, { signal });
+    return result.ok ? this.expect('chat', result) : result;
+  }
+
+  close(): void {
+    this.client?.then((client) => client.destroy()).catch(() => {});
+    this.client = undefined;
+  }
+
+  private getClient(): Promise<TaskClient> {
+    this.client ??= TaskClient.create({ billingMode: 'free', apiKey: this.credentials.apiKey }).catch((error) => {
+      this.client = undefined; // let the next request try again
+      throw error;
+    });
+    return this.client;
+  }
+
+  private async request(request: BridgeRequest, options: Partial<ChatOptions> = {}): Promise<BridgeResult> {
+    const client = await this.getClient();
+    options.signal?.throwIfAborted();
+    const { requestId, envelope } = sealRequest(this.key, this.credentials.deviceId, request);
+    const session = await client.sendMessage({
+      agentName: this.credentials.agentName,
+      requestParts: [textPart(envelope, 'request')],
+      stream: Boolean(options.onEvent),
+    });
+    options.onSent?.({ taskId: session.taskId, requestId });
+    return this.finish(session, requestId, options, true);
+  }
+
+  private async finish(
+    session: TaskSession,
+    requestId: string,
+    { signal, onEvent }: Pick<ChatOptions, 'signal' | 'onEvent'>,
+    detectOffline = false,
+  ): Promise<BridgeResult> {
+    let stopped = false;
+    let offline = false;
+    const stop = () => {
+      stopped = true;
+      session.cancel().catch(() => {});
+    };
+    if (signal?.aborted) stop();
+    signal?.addEventListener('abort', stop, { once: true });
+
+    // The bridge acknowledges right away. Without that, cancel, so that an old
+    // message does not start running when the computer wakes up later.
+    let giveUp = (_: Error) => {};
+    const gaveUp = new Promise<never>((_, reject) => (giveUp = reject));
+    gaveUp.catch(() => {});
+    const timer = detectOffline
+      ? setTimeout(() => {
+          offline = true;
+          session.cancel().catch(() => {});
+          giveUp(new OfflineError());
+        }, OFFLINE_AFTER_MS)
+      : undefined;
+    const acknowledged = () => clearTimeout(timer);
+    session.onProgress(acknowledged);
+
+    if (onEvent) {
+      const opener = new EventOpener(this.key, requestId);
+      session.onStream((ref) => {
+        acknowledged();
+        void (async () => {
+          try {
+            for await (const sealed of ref.open().events<SealedEvent>()) {
+              const event = opener.open(sealed);
+              if (event && !stopped) onEvent(event);
+            }
+          } catch {
+            // Live text is optional. The authenticated result decides the outcome.
+          }
+        })();
+      });
+    }
+
+    try {
+      const terminal = await Promise.race([session.waitForTerminal(), gaveUp]);
+      if (terminal.state === 'completed') {
+        const chunks = await Promise.all(
+          session.listArtifacts().map(async (ref) => new TextDecoder().decode((await session.downloadArtifact(ref)).data)),
+        );
+        const result = openResult(this.key, requestId, chunks);
+        if (stopped && !result.ok) throw new StoppedError();
+        return result;
+      }
+      if (stopped || terminal.state === 'canceled') throw new StoppedError();
+      const reason = String(terminal.error ?? terminal.reason ?? '');
+      if (offline || reason.includes('agent_unavailable')) throw new OfflineError();
+      throw new Error(reason || 'The computer could not handle the request.');
+    } finally {
+      acknowledged();
+      signal?.removeEventListener('abort', stop);
+      session.close();
+    }
+  }
+
+  private expect<Op extends 'claim' | 'info' | 'chat' | 'unpair'>(op: Op, result: BridgeResult): Success<Op> {
+    if (!result.ok) throw new Error(result.error);
+    if (result.op !== op) throw new Error('Unexpected reply from the computer.');
+    return result as Success<Op>;
+  }
+}
+
+export interface PairedComputer {
+  credentials: Credentials;
+  name: string;
+  agents: AgentInfo[];
+}
+
+/** Trades a pairing code for a long-term device key. */
+export async function pairWithCode(code: string, deviceName: string): Promise<PairedComputer> {
+  const { agentName, apiKey, deviceId, secret } = decodePairingCode(code);
+  const own = generateKeyPair();
+  const connection = new Connection({ agentName, apiKey, deviceId, key: toBase64Url(secret) });
+  try {
+    const result = await connection.claim(toBase64Url(own.publicKey), deviceName);
+    const key = toBase64Url(deriveDeviceKey(own.secretKey, fromBase64Url(result.publicKey), secret));
+    return { credentials: { agentName, apiKey, deviceId, key }, name: result.computerName, agents: result.agents };
+  } finally {
+    connection.close();
+  }
+}

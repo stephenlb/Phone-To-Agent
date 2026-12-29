@@ -1,0 +1,159 @@
+/** Handles decrypted requests. Knows nothing about Blocks, so tests can call it directly. */
+import {
+  type AgentInfo,
+  type BridgeEvent,
+  type BridgeRequest,
+  type BridgeResult,
+  deriveDeviceKey,
+  EventSealer,
+  fromBase64Url,
+  generateKeyPair,
+  openRequest,
+  parseEnvelope,
+  randomId,
+  type SealedEvent,
+  sealResult,
+  toBase64Url,
+} from '@phone-to-agent/protocol';
+import { adapters } from './agents/index.ts';
+import type { Config, Device, Store } from './store.ts';
+
+const EVENT_FLUSH_MS = 100;
+
+export class BridgeServer {
+  private readonly store: Store;
+  private readonly busy = new Set<string>();
+
+  constructor(store: Store) {
+    this.store = store;
+  }
+
+  /**
+   * Processes one sealed request and returns the sealed result chunks.
+   * Throws only when the sender cannot be authenticated; the message then
+   * travels unencrypted, so it must not contain anything sensitive.
+   */
+  async handle(text: string, signal: AbortSignal, send: (event: SealedEvent) => void): Promise<string[]> {
+    const envelope = parseEnvelope(text);
+    const device = this.store.readDevice(envelope.deviceId);
+    if (!device) throw new Error('This phone is not paired with this computer.');
+    if (device.pendingUntil !== undefined && device.pendingUntil < Date.now()) {
+      this.store.removeDevice(device.id);
+      throw new Error('The pairing code has expired.');
+    }
+    const key = fromBase64Url(device.key);
+    const request = openRequest(key, envelope);
+    if (!this.store.markSeen(envelope.requestId)) throw new Error('Duplicate request.');
+
+    const events = new EventBuffer(new EventSealer(key, envelope.requestId), send);
+    let result: BridgeResult;
+    try {
+      result = await this.run(device, request, signal, events);
+    } catch (error) {
+      result = { ok: false, error: signal.aborted ? 'Stopped.' : error instanceof Error ? error.message : String(error) };
+    }
+    events.flush();
+    return sealResult(key, envelope.requestId, result);
+  }
+
+  private async run(device: Device, request: BridgeRequest, signal: AbortSignal, events: EventBuffer): Promise<BridgeResult> {
+    const config = this.store.readConfig();
+    // A pairing code is only good for pairing, and a paired phone cannot pair again.
+    if ((request.op === 'claim') !== (device.pendingUntil !== undefined)) throw new Error('Unexpected request.');
+    switch (request.op) {
+      case 'claim': {
+        const own = generateKeyPair();
+        const deviceKey = deriveDeviceKey(own.secretKey, fromBase64Url(request.publicKey), fromBase64Url(device.key));
+        const name = String(request.deviceName).slice(0, 80) || 'Phone';
+        this.store.writeDevice({ id: device.id, name, key: toBase64Url(deviceKey), pairedAt: new Date().toISOString() });
+        console.log(`Paired with ${JSON.stringify(name)}.`);
+        const publicKey = toBase64Url(own.publicKey);
+        return { ok: true, op: 'claim', publicKey, computerName: config.computerName, agents: agentInfo(config) };
+      }
+      case 'info':
+        return { ok: true, op: 'info', computerName: config.computerName, agents: agentInfo(config) };
+      case 'unpair':
+        this.store.removeDevice(device.id);
+        console.log(`${JSON.stringify(device.name)} unpaired itself.`);
+        return { ok: true, op: 'unpair' };
+      case 'chat':
+        return this.chat(config, device, request, signal, events);
+      default:
+        throw new Error('This computer runs an older bridge that does not know this request. Please update it.');
+    }
+  }
+
+  private async chat(
+    config: Config,
+    device: Device,
+    request: Extract<BridgeRequest, { op: 'chat' }>,
+    signal: AbortSignal,
+    events: EventBuffer,
+  ): Promise<BridgeResult> {
+    const agent = config.agents.find((candidate) => candidate.id === request.agentId);
+    if (!agent) throw new Error('This agent is no longer set up on the computer.');
+    if (typeof request.text !== 'string' || !request.text.trim()) throw new Error('The message is empty.');
+
+    const conversationId = request.conversationId ?? randomId();
+    const existing = request.conversationId ? this.store.readConversation(conversationId) : undefined;
+    if (request.conversationId && (existing?.deviceId !== device.id || existing.agentId !== agent.id)) {
+      throw new Error('The computer no longer has this conversation. Start a new one.');
+    }
+    if (this.busy.has(conversationId)) throw new Error('The agent is still working on your previous message.');
+
+    this.busy.add(conversationId);
+    const save = (session?: string) =>
+      this.store.writeConversation(conversationId, { deviceId: device.id, agentId: agent.id, session });
+    if (!existing) save();
+    try {
+      const text = await adapters[agent.type](agent, {
+        text: request.text,
+        session: existing?.session,
+        signal,
+        onEvent: (event) => events.push(event),
+        onSession: save,
+      });
+      return { ok: true, op: 'chat', text, conversationId };
+    } catch (error) {
+      if (signal.aborted) throw error;
+      // Include the id so the phone can carry on in the same conversation.
+      return { ok: false, error: error instanceof Error ? error.message : String(error), conversationId };
+    } finally {
+      this.busy.delete(conversationId);
+    }
+  }
+}
+
+function agentInfo(config: Config): AgentInfo[] {
+  return config.agents.map(({ id, name, type }) => ({ id, name, type }));
+}
+
+/** Merges bursts of small text deltas into fewer messages. */
+class EventBuffer {
+  private readonly sealer: EventSealer;
+  private readonly send: (event: SealedEvent) => void;
+  private text = '';
+  private timer: NodeJS.Timeout | undefined;
+
+  constructor(sealer: EventSealer, send: (event: SealedEvent) => void) {
+    this.sealer = sealer;
+    this.send = send;
+  }
+
+  push(event: BridgeEvent): void {
+    if (event.type === 'delta') {
+      this.text += event.text;
+      this.timer ??= setTimeout(() => this.flush(), EVENT_FLUSH_MS);
+    } else {
+      this.flush();
+      this.send(this.sealer.seal(event));
+    }
+  }
+
+  flush(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    if (this.text) this.send(this.sealer.seal({ type: 'delta', text: this.text }));
+    this.text = '';
+  }
+}
