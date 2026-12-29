@@ -1,13 +1,14 @@
 /** Connects the bridge to Blocks: registration and the task loop. */
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentCard } from '@blocks-network/sdk';
 import type { BridgeServer } from './server.ts';
 import type { Config } from './store.ts';
 
-const CONCURRENCY = 8;
+// High, because chats that wait for an approval occupy a slot, and so does the answer.
+const CONCURRENCY = 32;
 
 /** Visible to Blocks, so it says nothing about the computer or its agents. */
 function agentCard(agentName: string): AgentCard {
@@ -30,26 +31,65 @@ function agentCard(agentName: string): AgentCard {
   };
 }
 
-/** Registers the bridge as a private, free agent using the Blocks CLI. */
-export function registerAgent(agentName: string, apiKey: string): void {
+type SpawnOptions = Parameters<typeof spawnSync>[2];
+
+/** Runs the Blocks CLI, through npx if it is not installed. */
+function blocks(args: string[], options: SpawnOptions) {
+  const result = spawnSync('blocks', args, options);
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') return result;
+  return spawnSync('npx', ['--yes', '@blocks-network/cli', ...args], options);
+}
+
+function withTemporaryFolder<T>(use: (dir: string) => T): T {
   const dir = mkdtempSync(join(tmpdir(), 'phone-to-agent-'));
   try {
+    return use(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Signs in to Blocks in the browser and returns a new API key. */
+export function signIn(): string {
+  return withTemporaryFolder((dir) => {
+    // Signing in changes the active profile of the Blocks CLI. Put it back afterwards.
+    const profiles = blocks(['profile', 'list'], { encoding: 'utf8' });
+    const active = /^\* (\S+)/m.exec(String(profiles.stdout))?.[1];
+    const args = ['login', '--network', '--profile', 'phone-to-agent', '--write-env', '--dir', dir];
+    const result = blocks(args, { stdio: 'inherit' });
+    if (active) blocks(['profile', 'use', active], { stdio: 'ignore' });
+    let env = '';
+    try {
+      env = readFileSync(join(dir, '.env'), 'utf8');
+    } catch {
+      // No file: signing in did not finish.
+    }
+    const apiKey = /^BLOCKS_API_KEY=["']?(bk_\w+)/m.exec(env)?.[1];
+    if (result.status !== 0 || !apiKey) {
+      throw new Error(
+        'Could not sign in to Blocks. Try again, or create a key at https://app.blocks.ai/manage/api-keys\n' +
+          'and run this command with BLOCKS_API_KEY set.',
+      );
+    }
+    return apiKey;
+  });
+}
+
+/** Registers the bridge as a private, free agent. */
+export function registerAgent(agentName: string, apiKey: string): void {
+  withTemporaryFolder((dir) => {
     writeFileSync(join(dir, 'agent-card.json'), JSON.stringify(agentCard(agentName)));
     // The CLI insists on a handler file, although the bridge runs its own.
     writeFileSync(join(dir, 'handler.js'), 'export default async () => ({ artifacts: [] });\n');
     // The key goes through stdin so it never shows up in the process list.
     const args = ['register', '--api-key-stdin', '--no-input'];
-    const options = { cwd: dir, input: `${apiKey}\n`, encoding: 'utf8' } as const;
-    let result = spawnSync('blocks', args, options);
-    if (result.error) result = spawnSync('npx', ['--yes', '@blocks-network/cli', ...args], options);
+    const result = blocks(args, { cwd: dir, input: `${apiKey}\n`, encoding: 'utf8' });
     if (result.error) throw result.error;
     if (result.status !== 0) {
       const output = `${result.stdout}\n${result.stderr}`.replaceAll(apiKey, '***').trim();
       throw new Error(`Could not register with Blocks:\n${output}`);
     }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  });
 }
 
 /** Goes online. Resolves with a function that disconnects. */

@@ -2,6 +2,7 @@ import { Stack, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ApprovalCard } from '../../components/approval-card';
 import { Markdown } from '../../components/markdown';
 import { type Message, sendMessage, stopMessage, useStore } from '../../lib/store';
 import { useTheme } from '../../lib/theme';
@@ -44,7 +45,7 @@ export default function ChatScreen() {
           inverted
           data={[...chat.messages].reverse()}
           keyExtractor={(message) => message.id}
-          renderItem={({ item }) => <Bubble message={item} />}
+          renderItem={({ item }) => <Bubble chatId={chat.id} message={item} />}
           contentContainerStyle={styles.messages}
           keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
@@ -74,7 +75,7 @@ export default function ChatScreen() {
   );
 }
 
-function Bubble({ message }: { message: Message }) {
+function Bubble({ chatId, message }: { chatId: string; message: Message }) {
   const theme = useTheme();
   if (message.role === 'user') {
     return (
@@ -92,7 +93,10 @@ function Bubble({ message }: { message: Message }) {
         </Text>
       ))}
       {message.text !== '' && <Markdown text={message.text} />}
-      {message.status === 'working' && <ActivityIndicator accessibilityLabel="Working" color={theme.muted} style={styles.spinner} />}
+      {message.approvals?.map((approval) => (
+        <ApprovalCard key={approval.id} chatId={chatId} messageId={message.id} approval={approval} />
+      ))}
+      {message.status === 'working' && !message.approvals?.length && <ActivityIndicator accessibilityLabel="Working" color={theme.muted} style={styles.spinner} />}
       {message.error && <Text accessibilityRole="alert" selectable style={{ color: theme.danger }}>{message.error}</Text>}
     </View>
   );

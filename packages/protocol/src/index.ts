@@ -123,22 +123,37 @@ export interface AgentInfo {
   type: string;
 }
 
+/** Something an agent wants to do that needs the user's permission. */
+export interface Approval {
+  id: string;
+  tool: string;
+  /** Exactly what will happen, e.g. the full command. */
+  detail: string;
+}
+
 export type BridgeRequest =
   | { op: 'claim'; publicKey: string; deviceName: string }
   | { op: 'info' }
   | { op: 'chat'; agentId: string; text: string; conversationId?: string }
+  /** Lists what a running chat request is waiting for, in case the live event was missed. */
+  | { op: 'approvals'; requestId: string }
+  | { op: 'approve'; approvalId: string; allow: boolean }
   | { op: 'unpair' };
 
 /** Live events, sent over the Blocks stream while the agent works. */
 export type BridgeEvent =
   | { type: 'delta'; text: string }
-  | { type: 'tool'; name: string; detail?: string };
+  | { type: 'tool'; name: string; detail?: string }
+  | { type: 'approval'; approval: Approval }
+  | { type: 'approval-done'; id: string };
 
 /** Authoritative outcome, sent as Blocks artifacts when the request ends. */
 export type BridgeResult =
   | { ok: true; op: 'claim'; publicKey: string; computerName: string; agents: AgentInfo[] }
   | { ok: true; op: 'info'; computerName: string; agents: AgentInfo[] }
   | { ok: true; op: 'chat'; text: string; conversationId: string }
+  | { ok: true; op: 'approvals'; approvals: Approval[] }
+  | { ok: true; op: 'approve' }
   | { ok: true; op: 'unpair' }
   | { ok: false; error: string; conversationId?: string };
 

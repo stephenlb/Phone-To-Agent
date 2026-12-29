@@ -38,7 +38,7 @@ export default function Pair() {
 
   return (
     <KeyboardAvoidingView behavior="padding" style={[styles.screen, { paddingBottom: insets.bottom + 16 }]}>
-      <Text style={[styles.text, { color: theme.muted }]}>Run "phone-to-agent pair" on your computer and scan the code.</Text>
+      <Text style={[styles.text, { color: theme.muted }]}>Run "phone-to-agent pair" on your computer and scan the code. The first time, just run "phone-to-agent".</Text>
       <View style={[styles.camera, { backgroundColor: theme.card }]}>
         {busy ? (
           <ActivityIndicator size="large" color={theme.accent} />

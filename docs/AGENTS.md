@@ -23,18 +23,22 @@ still for 8 seconds. This needs `tmux`, is slower, and some UI text can end up i
 
 ## Permissions
 
-Agents run without anyone at the keyboard, so they cannot ask before acting. Each one follows its own settings:
+**Claude** asks on your phone. The app shows the full command or edit, and nothing happens until you tap Allow. Without
+an answer in 30 minutes, it counts as Deny. What your Claude settings already allow does not ask.
+
+The other agents cannot ask on the phone yet. They follow their settings on the computer:
 
 | Type | By default | To allow more, for example |
 |---|---|---|
-| `claude` | Your Claude settings; anything that would ask is refused, and the app shows it | `-- --permission-mode acceptEdits` |
+| `claude` | Asks on the phone | `-- --permission-mode acceptEdits` asks less; `--no-approvals` refuses instead of asking |
 | `codex` | Your Codex settings; normally read-only | `-- --sandbox workspace-write` |
 | `opencode` | Your OpenCode settings; anything that would ask is refused | `-- --auto` |
 | `pi` | **Runs any command** | `-- --tools read,grep,find,ls` allows *less* |
 | `omp` | Your OMP settings | `-- --approval-mode write` |
 | `freebuff` | Its own behavior | |
 
-Whoever holds your unlocked, paired phone can use these agents with these permissions.
+**Whoever holds your unlocked, paired phone can use these agents, and can allow Claude to run any command.** To rule
+that out, add Claude with `--no-approvals`.
 
 ## Custom agents
 

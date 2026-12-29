@@ -1,12 +1,21 @@
 {
-  "name": "@phone-to-agent/bridge",
+  "name": "phone-to-agent",
   "version": "0.1.0",
-  "private": true,
+  "description": "Chat with the AI agents on your computer from your phone, end-to-end encrypted.",
+  "repository": { "type": "git", "url": "git+https://github.com/stephenlb/Phone-To-Agent.git" },
   "type": "module",
-  "bin": { "phone-to-agent": "src/cli.ts" },
+  "bin": { "phone-to-agent": "dist/cli.js" },
+  "files": ["dist"],
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "prepare": "esbuild src/cli.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/cli.js --external:@blocks-network/sdk --external:qrcode-terminal --log-level=warning"
+  },
   "dependencies": {
     "@blocks-network/sdk": "1.0.23",
-    "@phone-to-agent/protocol": "*",
     "qrcode-terminal": "^0.12.0"
+  },
+  "devDependencies": {
+    "@phone-to-agent/protocol": "*",
+    "esbuild": "^0.28.0"
   }
 }

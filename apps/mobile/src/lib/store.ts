@@ -11,6 +11,7 @@ import {
 } from '@phone-to-agent/client';
 import {
   type AgentInfo,
+  type Approval,
   type BridgeEvent,
   fromBase64Url,
   openLocal,
@@ -44,6 +45,8 @@ export interface Message {
   error?: string;
   /** Set while the computer works on it, to pick up the reply after a restart. */
   pending?: PendingRequest;
+  /** What the agent is waiting for permission to do. */
+  approvals?: Approval[];
 }
 
 export interface Chat {
@@ -242,8 +245,21 @@ function showEvent(chatId: string, messageId: string, event: BridgeEvent): void 
   updateMessage(chatId, messageId, (message) => {
     if (message.status !== 'working') return {};
     if (event.type === 'delta') return { text: message.text + event.text };
+    const approvals = message.approvals ?? [];
+    if (event.type === 'approval') return { approvals: [...approvals, event.approval] };
+    if (event.type === 'approval-done') return { approvals: approvals.filter((approval) => approval.id !== event.id) };
     return { tools: [...message.tools, { name: event.name, detail: event.detail }] };
   });
+}
+
+const answered = new Set<string>();
+
+export async function answerApproval(chatId: string, messageId: string, approvalId: string, allow: boolean): Promise<void> {
+  const chat = state.chats[chatId];
+  if (!chat) return;
+  await (await connectionTo(chat.computerId)).approve(approvalId, allow);
+  answered.add(approvalId);
+  showEvent(chatId, messageId, { type: 'approval-done', id: approvalId });
 }
 
 /** Waits for the outcome of a message and records it. */
@@ -265,18 +281,42 @@ async function settle(chatId: string, messageId: string, run: () => Promise<Chat
   // The original request and a pick-up can both finish; the first one wins.
   if (findMessage(chatId, messageId)?.status !== 'working') return;
   controllers.delete(messageId);
-  updateMessage(chatId, messageId, () => ({ ...outcome, pending: undefined }));
+  updateMessage(chatId, messageId, () => ({ ...outcome, pending: undefined, approvals: undefined }));
   updateChat(chatId, (chat) => ({ updatedAt: Date.now(), conversationId: conversationId ?? chat.conversationId }));
   await saveChat(chatId);
 }
 
 const pickingUp = new Set<string>();
 
+const APPROVAL_POLL_MS = 5000;
+
+/** After a reconnect there are no live events, so ask whether the agent needs permission. */
+async function watchApprovals(chat: Chat, messageId: string, requestId: string): Promise<void> {
+  while (findMessage(chat.id, messageId)?.status === 'working' && AppState.currentState === 'active') {
+    try {
+      const approvals = await (await connectionTo(chat.computerId)).approvals(requestId);
+      updateMessage(chat.id, messageId, (message) =>
+        message.status === 'working' ? { approvals: approvals.filter(({ id }) => !answered.has(id)) } : {},
+      );
+    } catch {
+      // Offline for now. Try again.
+    }
+    await new Promise((resolve) => setTimeout(resolve, APPROVAL_POLL_MS));
+  }
+}
+
+const watching = new Set<string>();
+
 /** Reconnects to messages that were in progress when the app was suspended or closed. */
 function pickUpReplies(): void {
   for (const chat of Object.values(state.chats)) {
     for (const { id, status, pending } of chat.messages) {
-      if (status !== 'working' || pickingUp.has(id)) continue;
+      if (status !== 'working') continue;
+      if (pending && !watching.has(id)) {
+        watching.add(id);
+        void watchApprovals(chat, id, pending.requestId).finally(() => watching.delete(id));
+      }
+      if (pickingUp.has(id)) continue;
       if (!pending) {
         // Closed before the message was sent. Without a controller, it is not being sent now either.
         if (!controllers.has(id)) updateMessage(chat.id, id, () => ({ status: 'failed', error: 'Not sent.' }));

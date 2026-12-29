@@ -24,11 +24,18 @@ export function childEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv 
   return env;
 }
 
+export interface AgentInput {
+  write: (text: string) => void;
+  end: () => void;
+}
+
 export interface RunOptions {
   command: string;
   args: string[];
   cwd: string;
-  stdin: string;
+  /** Written to the agent's input, which is then closed. Use `onStart` instead to keep it open. */
+  stdin?: string;
+  onStart?: (input: AgentInput) => void;
   signal: AbortSignal;
   env?: Record<string, string>;
   onOutput: (text: string) => void;
@@ -69,7 +76,11 @@ export function runProcess(options: RunOptions): Promise<{ code: number | null; 
     });
     // The agent may exit without reading its input; the exit code tells the story.
     child.stdin.on('error', () => {});
-    child.stdin.end(options.stdin);
+    if (options.onStart) {
+      options.onStart({ write: (text) => void child.stdin.write(text), end: () => void child.stdin.end() });
+    } else {
+      child.stdin.end(options.stdin);
+    }
 
     const settle = (finish: () => void) => {
       running.delete(child);

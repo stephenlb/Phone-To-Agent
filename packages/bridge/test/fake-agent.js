@@ -12,22 +12,6 @@ if (input === 'env') {
 } else if (input.startsWith('hang ')) {
   writeFileSync(input.slice(5), String(process.pid));
   setInterval(() => {}, 1000);
-} else if (kind === 'claude') {
-  const session = after('--resume') ?? 'claude-session';
-  out({ type: 'system', subtype: 'init', session_id: session });
-  const event = (e, parent = null) => out({ type: 'stream_event', event: e, session_id: session, parent_tool_use_id: parent });
-  event({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
-  event({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Look' } });
-  event({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'ing.' } });
-  event({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'SUBAGENT' } }, 'toolu_1');
-  out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'ls' } }] }, parent_tool_use_id: null });
-  event({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
-  event({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: `${input} via ${session}` } });
-  out({ type: 'result', subtype: 'success', is_error: false, result: 'ignored', session_id: session, permission_denials: [{ tool_name: 'Write' }] });
-} else if (kind === 'claude-error') {
-  out({ type: 'system', subtype: 'init', session_id: 's' });
-  out({ type: 'result', subtype: 'success', is_error: true, result: 'Credit balance is too low', session_id: 's' });
-  process.exitCode = 1;
 } else if (kind === 'exec') {
   const session = rest.includes('resume') ? rest[rest.indexOf('resume') + 1] : 'codex-session';
   out({ type: 'thread.started', thread_id: session });

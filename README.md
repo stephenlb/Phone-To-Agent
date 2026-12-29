@@ -9,53 +9,56 @@ Messages are end-to-end encrypted. No open ports, VPN, or server of your own.
 
 Works with Claude, Codex, OpenCode, Pi, Oh My Pi (OMP), Freebuff, and [your own agent](docs/AGENTS.md#custom-agents).
 
-## Set up a computer
+## 1. Open the app
 
-You need Node.js 22.18 or later, and a Blocks API key from <https://app.blocks.ai/manage/api-keys>.
+There is no store version yet. Run it with Expo Go, from a clone of this repository:
 
 ```bash
 git clone https://github.com/stephenlb/Phone-To-Agent && cd Phone-To-Agent
 npm install
-npm link --workspace packages/bridge   # adds the phone-to-agent command
-
-phone-to-agent init     # asks for your API key and finds installed agents
-phone-to-agent start    # keep this running
+npm run mobile      # scan the code with your phone
 ```
 
-`init` registers the computer as a **private** agent on Blocks. The agents it finds work in your home folder.
-Add one for each project you want to reach:
+For a standalone app, use [Expo Build](https://docs.expo.dev/build/introduction/), and change the app ids in
+`apps/mobile/app.json` first.
+
+## 2. Connect your computer
+
+You need Node.js 22.18 or later. In the cloned folder:
 
 ```bash
-phone-to-agent add claude --id website --cwd ~/code/website -- --permission-mode acceptEdits
+npm start
 ```
 
-Agents cannot ask you for permission from the phone, so what they may do is decided here.
-Read [permissions](docs/AGENTS.md#permissions) before you allow more.
+That is all. It signs you in to Blocks in your browser, finds your agents, shows a code to scan with the app, and
+offers to keep running in the background and start at login. Repeat on every computer; the app shows them all.
 
-The computer must stay awake. On a Mac: `caffeinate -is phone-to-agent start`.
+To get the `phone-to-agent` command used below, run `npm link --workspace packages/bridge` once.
+On a server without a browser, set `BLOCKS_API_KEY` to a key from <https://app.blocks.ai/manage/api-keys>.
 
-## Run the app
+## 3. Add your projects
+
+Agents start in your home folder. Add one for each project you want to reach:
 
 ```bash
-npm run mobile
+phone-to-agent add claude --id website --cwd ~/code/website
 ```
 
-Open it in Expo Go on your phone by scanning the code in the terminal. For a standalone app, use
-[Expo Build](https://docs.expo.dev/build/introduction/), and change the app ids in `apps/mobile/app.json` first.
-
-Then run `phone-to-agent pair` on the computer and scan its code in the app.
-Repeat for every computer; the app shows them all.
+When Claude needs permission, the app shows exactly what it wants to do, with **Allow** and **Deny**.
+Other agents follow the settings on the computer. See [permissions](docs/AGENTS.md#permissions).
 
 ## Commands
 
 | Command | |
 |---|---|
-| `init`, `start` | Set up, go online |
+| `phone-to-agent` | Set up, go online, and pair the first phone |
 | `pair`, `devices`, `revoke <device>` | Manage phones |
 | `agents`, `add <type>`, `remove <id>` | Manage agents |
+| `status`, `background on`, `background off` | Is it running? Should it? |
 
-Settings are in `~/.phone-to-agent`. To remove a computer from Blocks, run `blocks unregister <agentName>` with the
-name from `config.json` there.
+Background mode works on macOS and on Linux with systemd. On a Mac it also prevents sleep while plugged in.
+Settings and the log are in `~/.phone-to-agent`. To remove a computer from Blocks, run
+`blocks unregister <agentName>` with the name from `config.json` there.
 
 ## Repository
 

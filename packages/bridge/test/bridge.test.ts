@@ -19,6 +19,7 @@ import {
   toBase64Url,
 } from '@phone-to-agent/protocol';
 import { adapters, type AgentConfig } from '../src/agents/index.ts';
+import { describeApproval } from '../src/agents/approval.ts';
 import { extractReply } from '../src/agents/terminal.ts';
 import { BridgeServer } from '../src/server.ts';
 import { Store } from '../src/store.ts';
@@ -26,6 +27,7 @@ import { Store } from '../src/store.ts';
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'p2a-test-')));
 after(() => rmSync(root, { recursive: true, force: true }));
 const fake = join(import.meta.dirname, 'fake-agent.js');
+const fakeClaude = join(import.meta.dirname, 'fake-claude.js');
 const never = new AbortController().signal;
 
 function setup(agents: AgentConfig[] = [{ id: 'echo', name: 'Echo', type: 'custom', cwd: root, command: fake }]) {
@@ -34,13 +36,17 @@ function setup(agents: AgentConfig[] = [{ id: 'echo', name: 'Echo', type: 'custo
   const device = { id: randomId(), name: 'Phone', key: toBase64Url(randomBytes(32)), pairedAt: 'now' };
   store.writeDevice(device);
   const server = new BridgeServer(store);
-  const call = async (request: BridgeRequest, options: { from?: { id: string; key: string }; signal?: AbortSignal } = {}) => {
+  const call = async (request: BridgeRequest, options: { from?: { id: string; key: string }; signal?: AbortSignal; onEvent?: (event: BridgeEvent, requestId: string) => void } = {}) => {
     const from = options.from ?? device;
     const key = fromBase64Url(from.key);
     const { requestId, envelope } = sealRequest(key, from.id, request);
     const opener = new EventOpener(key, requestId);
     const events: BridgeEvent[] = [];
-    const chunks = await server.handle(envelope, options.signal ?? never, (event) => events.push(opener.open(event)!));
+    const chunks = await server.handle(envelope, options.signal ?? never, (sealed) => {
+      const event = opener.open(sealed)!;
+      events.push(event);
+      options.onEvent?.(event, requestId);
+    });
     return { result: openResult(key, requestId, chunks), events, envelope };
   };
   return { store, server, device, call };
@@ -133,18 +139,17 @@ async function runAdapter(agent: Partial<AgentConfig> & Pick<AgentConfig, 'type'
     text, session, signal: never,
     onEvent: (event) => events.push(event),
     onSession: (id) => sessions.push(id),
+    askApproval: async () => assert.fail('unexpected permission request'),
   });
   const live = events.map((event) => (event.type === 'delta' ? event.text : '')).join('');
   const tools = events.flatMap((event) => (event.type === 'tool' ? [`${event.name}: ${event.detail}`] : []));
   return { reply, live, tools, session: sessions.at(-1) };
 }
 
-// The fake prints Claude's format when its first argument is "claude", so wrap the real arguments.
 const viaNode = (kind: string) => ({ command: process.execPath, args: [fake, kind] });
 
 test('claude', async () => {
-  // Real flags come first for Claude, so check them through a shell wrapper.
-  const agent = { type: 'claude', command: join(import.meta.dirname, 'fake-claude.sh') } as const;
+  const agent = { type: 'claude', command: fakeClaude } as const;
   const first = await runAdapter(agent, 'hi');
   assert.equal(first.reply, 'Looking.\n\nhi via claude-session');
   assert.equal(first.live, first.reply);
@@ -189,4 +194,54 @@ test('terminal screens: keeps only the new reply', () => {
   const before = ['Welcome', '', '> ', 'model: x'];
   const after = ['Welcome', '', '> fix the bug', '', 'Fixed it.', 'See a.ts', '', '> ', 'model: x'];
   assert.equal(extractReply(before, after, 'fix the bug'), 'Fixed it.\nSee a.ts');
+});
+
+test('approvals: the phone sees the full command and its answer decides', async () => {
+  const { store, call } = setup([{ id: 'c', name: 'C', type: 'claude', cwd: root, command: fakeClaude }]);
+  const other = { id: randomId(), name: 'Other', key: toBase64Url(randomBytes(32)) };
+  store.writeDevice(other);
+  for (const allow of [true, false]) {
+    const { result, events } = await call({ op: 'chat', agentId: 'c', text: 'ask' }, {
+      onEvent: async (event, requestId) => {
+        if (event.type !== 'approval') return;
+        assert.deepEqual({ ...event.approval, id: '' }, { id: '', tool: 'Bash', detail: 'rm -r build' });
+        const answer = { op: 'approve', approvalId: event.approval.id, allow } as const;
+        assert.deepEqual((await call({ op: 'approvals', requestId })).result, { ok: true, op: 'approvals', approvals: [event.approval] });
+        // Another paired phone can neither see nor answer it.
+        assert.deepEqual((await call({ op: 'approvals', requestId }, { from: other })).result, { ok: true, op: 'approvals', approvals: [] });
+        assert.equal((await call({ ...answer, allow: true }, { from: other })).result.ok, false);
+        assert.ok((await call(answer)).result.ok);
+        assert.match(((await call(answer)).result as { error: string }).error, /already answered/);
+      },
+    });
+    const expected = allow ? { behavior: 'allow', updatedInput: { command: 'rm -r build' } } : { behavior: 'deny', message: 'The user denied this.' };
+    assert.equal((result as Chat).text, `r1 ${JSON.stringify(expected)}`);
+    assert.ok(events.some((event) => event.type === 'approval-done'));
+    assert.deepEqual(events.filter((e) => e.type === 'tool').map((e) => e.name), allow ? [] : ['Bash was denied']);
+  }
+});
+
+test('approvals: stopping, withdrawing, questions, and opting out', async () => {
+  const claude = { id: 'c', name: 'C', type: 'claude', cwd: root, command: fakeClaude } as const;
+  const { call } = setup([claude, { ...claude, id: 'strict', approvals: false }]);
+  const controller = new AbortController();
+  const stopped = await call({ op: 'chat', agentId: 'c', text: 'ask' }, {
+    signal: controller.signal,
+    onEvent: (event) => event.type === 'approval' && controller.abort(),
+  });
+  assert.deepEqual(stopped.result, { ok: false, error: 'Stopped.' });
+  const withdrawn = await call({ op: 'chat', agentId: 'c', text: 'withdraw' });
+  assert.equal((withdrawn.result as Chat).text, 'withdrawn');
+  assert.ok(withdrawn.events.some((event) => event.type === 'approval-done'));
+  assert.match(((await call({ op: 'chat', agentId: 'c', text: 'question' })).result as Chat).text, /plain text/);
+  const strict = await call({ op: 'chat', agentId: 'strict', text: 'ask' });
+  assert.match((strict.result as Chat).text, /does not allow/);
+  assert.ok(!strict.events.some((event) => event.type === 'approval'));
+});
+
+test('approval details show edits, hidden characters, and cut text', () => {
+  assert.equal(describeApproval('Edit', { file_path: 'a', old_string: 'x\ny', new_string: 'z' }), 'a\n\n- x\n- y\n+ z');
+  assert.equal(describeApproval('Bash', { command: 'ls \u202e; rm' }), 'ls \\u202e; rm');
+  assert.match(describeApproval('Bash', { command: 'x'.repeat(20_005) }), /^WARNING: too long to show. 5 characters/);
+  assert.equal(describeApproval('mcp__x', { a: 1 }), '{\n  "a": 1\n}');
 });

@@ -1,6 +1,7 @@
 /** Handles decrypted requests. Knows nothing about Blocks, so tests can call it directly. */
 import {
   type AgentInfo,
+  type Approval,
   type BridgeEvent,
   type BridgeRequest,
   type BridgeResult,
@@ -19,10 +20,19 @@ import { adapters } from './agents/index.ts';
 import type { Config, Device, Store } from './store.ts';
 
 const EVENT_FLUSH_MS = 100;
+const APPROVAL_TIMEOUT_MS = 30 * 60_000;
+
+interface OpenApproval {
+  deviceId: string;
+  requestId: string;
+  approval: Approval;
+  answer: (allow: boolean) => void;
+}
 
 export class BridgeServer {
   private readonly store: Store;
   private readonly busy = new Set<string>();
+  private readonly approvals = new Map<string, OpenApproval>();
 
   constructor(store: Store) {
     this.store = store;
@@ -48,7 +58,7 @@ export class BridgeServer {
     const events = new EventBuffer(new EventSealer(key, envelope.requestId), send);
     let result: BridgeResult;
     try {
-      result = await this.run(device, request, signal, events);
+      result = await this.run(device, envelope.requestId, request, signal, events);
     } catch (error) {
       result = { ok: false, error: signal.aborted ? 'Stopped.' : error instanceof Error ? error.message : String(error) };
     }
@@ -56,7 +66,13 @@ export class BridgeServer {
     return sealResult(key, envelope.requestId, result);
   }
 
-  private async run(device: Device, request: BridgeRequest, signal: AbortSignal, events: EventBuffer): Promise<BridgeResult> {
+  private async run(
+    device: Device,
+    requestId: string,
+    request: BridgeRequest,
+    signal: AbortSignal,
+    events: EventBuffer,
+  ): Promise<BridgeResult> {
     const config = this.store.readConfig();
     // A pairing code is only good for pairing, and a paired phone cannot pair again.
     if ((request.op === 'claim') !== (device.pendingUntil !== undefined)) throw new Error('Unexpected request.');
@@ -77,7 +93,18 @@ export class BridgeServer {
         console.log(`${JSON.stringify(device.name)} unpaired itself.`);
         return { ok: true, op: 'unpair' };
       case 'chat':
-        return this.chat(config, device, request, signal, events);
+        return this.chat(config, device, requestId, request, signal, events);
+      case 'approvals': {
+        const open = [...this.approvals.values()];
+        const own = open.filter((item) => item.deviceId === device.id && item.requestId === request.requestId);
+        return { ok: true, op: 'approvals', approvals: own.map((item) => item.approval) };
+      }
+      case 'approve': {
+        const open = this.approvals.get(request.approvalId);
+        if (open?.deviceId !== device.id) throw new Error('This was already answered, or the agent moved on.');
+        open.answer(request.allow === true);
+        return { ok: true, op: 'approve' };
+      }
       default:
         throw new Error('This computer runs an older bridge that does not know this request. Please update it.');
     }
@@ -86,6 +113,7 @@ export class BridgeServer {
   private async chat(
     config: Config,
     device: Device,
+    requestId: string,
     request: Extract<BridgeRequest, { op: 'chat' }>,
     signal: AbortSignal,
     events: EventBuffer,
@@ -112,6 +140,8 @@ export class BridgeServer {
         signal,
         onEvent: (event) => events.push(event),
         onSession: save,
+        askApproval: (tool, detail, approvalSignal) =>
+          this.askApproval(device.id, requestId, { id: randomId(), tool, detail }, approvalSignal, events),
       });
       return { ok: true, op: 'chat', text, conversationId };
     } catch (error) {
@@ -121,6 +151,37 @@ export class BridgeServer {
     } finally {
       this.busy.delete(conversationId);
     }
+  }
+
+  /** Resolves with the user's answer, or false if there is none in time. Rejects if `signal` aborts. */
+  private askApproval(
+    deviceId: string,
+    requestId: string,
+    approval: Approval,
+    signal: AbortSignal,
+    events: EventBuffer,
+  ): Promise<boolean> {
+    return new Promise((resolve, reject) => {
+      signal.throwIfAborted();
+      const close = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', abort);
+        this.approvals.delete(approval.id);
+        events.push({ type: 'approval-done', id: approval.id });
+      };
+      const answer = (allow: boolean) => {
+        close();
+        resolve(allow);
+      };
+      const abort = () => {
+        close();
+        reject(signal.reason);
+      };
+      const timer = setTimeout(() => answer(false), APPROVAL_TIMEOUT_MS);
+      signal.addEventListener('abort', abort, { once: true });
+      this.approvals.set(approval.id, { deviceId, requestId, approval, answer });
+      events.push({ type: 'approval', approval });
+    });
   }
 }
 

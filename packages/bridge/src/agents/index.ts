@@ -1,7 +1,8 @@
 /** Adapters that turn each agent CLI into the same small interface. */
 import { randomUUID } from 'node:crypto';
 import type { BridgeEvent } from '@phone-to-agent/protocol';
-import { jsonLines, runProcess } from './process.ts';
+import { describeApproval } from './approval.ts';
+import { type AgentInput, jsonLines, runProcess } from './process.ts';
 import { runTerminalAgent } from './terminal.ts';
 
 export type AgentType = 'claude' | 'codex' | 'opencode' | 'pi' | 'omp' | 'freebuff' | 'custom';
@@ -16,6 +17,8 @@ export interface AgentConfig {
   args?: string[];
   /** Executable to run instead of the default. Required for `custom`. */
   command?: string;
+  /** `claude` only. False refuses what needs permission instead of asking on the phone. */
+  approvals?: boolean;
   /** `custom` only. How to read stdout. Default: "text". */
   output?: 'text' | 'jsonl';
 }
@@ -28,6 +31,8 @@ export interface Turn {
   onEvent: (event: BridgeEvent) => void;
   /** Called as soon as the agent's session id is known. */
   onSession: (session: string) => void;
+  /** Asks the user for permission on the phone. */
+  askApproval: (tool: string, detail: string, signal: AbortSignal) => Promise<boolean>;
 }
 
 /** Runs one turn and resolves with the full reply. */
@@ -82,6 +87,7 @@ async function runJsonAgent(
   reply: Reply,
   args: string[],
   onRecord: (record: any) => void,
+  onStart?: (input: AgentInput) => void,
 ): Promise<string> {
   const lines = jsonLines(onRecord);
   const command = agent.command ?? agent.type;
@@ -90,6 +96,7 @@ async function runJsonAgent(
     args,
     cwd: agent.cwd,
     stdin: turn.text,
+    onStart,
     signal: turn.signal,
     onOutput: lines.push,
   });
@@ -102,9 +109,50 @@ async function runJsonAgent(
 
 const claude: Adapter = (agent, turn) => {
   const reply = new Reply(turn);
-  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', ...(agent.args ?? [])];
+  // Streaming input keeps stdin open, so that Claude can ask for permission and wait for the answer.
+  const args = ['-p', '--output-format', 'stream-json', '--input-format', 'stream-json', '--verbose'];
+  args.push('--include-partial-messages', '--permission-prompt-tool', 'stdio', ...(agent.args ?? []));
   if (turn.session) args.push('--resume', turn.session);
-  return runJsonAgent(agent, turn, reply, args, (record) => {
+
+  let input: AgentInput;
+  const send = (value: unknown) => input.write(`${JSON.stringify(value)}\n`);
+  const waiting = new Map<string, AbortController>();
+  const answered = new Set<string>();
+
+  const answerPermission = async (id: string, request: any) => {
+    const respond = (response: unknown) =>
+      send({ type: 'control_response', response: { subtype: 'success', request_id: id, response } });
+    if (request.tool_name === 'AskUserQuestion') {
+      answered.add(request.tool_use_id);
+      return respond({ behavior: 'deny', message: 'The user is on a phone. Ask your question as plain text and end your turn.' });
+    }
+    if (agent.approvals === false) {
+      return respond({ behavior: 'deny', message: 'This computer does not allow this from the phone.' });
+    }
+    const controller = new AbortController();
+    waiting.set(id, controller);
+    const signal = AbortSignal.any([turn.signal, controller.signal]);
+    try {
+      const allowed = await turn.askApproval(request.tool_name, describeApproval(request.tool_name, request.input), signal);
+      answered.add(request.tool_use_id);
+      if (!allowed) reply.tool(`${request.tool_name} was denied`);
+      respond(allowed ? { behavior: 'allow', updatedInput: request.input } : { behavior: 'deny', message: 'The user denied this.' });
+    } catch {
+      // Claude withdrew the request, or the turn was stopped. Nobody waits for an answer.
+    } finally {
+      waiting.delete(id);
+    }
+  };
+
+  const onRecord = (record: any) => {
+    if (record.type === 'control_request') {
+      if (record.request?.subtype === 'can_use_tool') void answerPermission(record.request_id, record.request);
+      else {
+        const error = 'Not supported.';
+        send({ type: 'control_response', response: { subtype: 'error', request_id: record.request_id, error } });
+      }
+    }
+    if (record.type === 'control_cancel_request') waiting.get(record.request_id)?.abort();
     if (record.type === 'system' && record.subtype === 'init') turn.onSession(record.session_id);
     // Subagent output carries a parent id; only the main thread is the reply.
     if (record.parent_tool_use_id) return;
@@ -119,9 +167,16 @@ const claude: Adapter = (agent, turn) => {
     } else if (record.type === 'result') {
       if (record.is_error) reply.error = record.result || record.errors?.join('\n') || `Claude stopped: ${record.subtype}`;
       else if (!reply.text) reply.append(record.result ?? '');
-      const denied = new Set<string>((record.permission_denials ?? []).map((d: any) => d.tool_name));
-      for (const name of denied) reply.tool(`${name} was blocked`, 'Needs permission. See docs/AGENTS.md on this computer.');
+      const denials: any[] = record.permission_denials ?? [];
+      for (const name of new Set<string>(denials.filter((d) => !answered.has(d.tool_use_id)).map((d) => d.tool_name))) {
+        reply.tool(`${name} was blocked`, 'Not allowed by the settings on this computer.');
+      }
+      input.end(); // lets Claude exit
     }
+  };
+  return runJsonAgent(agent, turn, reply, args, onRecord, (stdin) => {
+    input = stdin;
+    send({ type: 'user', message: { role: 'user', content: turn.text } });
   });
 };
 

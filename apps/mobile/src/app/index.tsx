@@ -42,7 +42,7 @@ export default function Home() {
       <View style={styles.empty}>
         <Text style={[styles.emptyTitle, { color: theme.text }]}>Chat with the agents on your computer</Text>
         <Text style={[styles.emptyText, { color: theme.muted }]}>
-          Run "phone-to-agent start" and "phone-to-agent pair" on your computer, then scan the code.
+          Run "phone-to-agent" on your computer, then scan the code it shows.
         </Text>
         <Button title="Pair a computer" onPress={() => router.push('/pair')} />
       </View>
@@ -88,12 +88,13 @@ export default function Home() {
         <View style={styles.section}>
           <Text style={[styles.sectionTitle, { color: theme.muted }]}>Recent chats</Text>
           {recent.map((chat) => {
-            const working = chat.messages.at(-1)?.status === 'working';
+            const last = chat.messages.at(-1);
+            const activity = last?.approvals?.length ? 'needs your permission' : last?.status === 'working' ? 'is working…' : '';
             return (
               <Row
                 key={chat.id}
                 title={chat.messages[0]!.text}
-                subtitle={working ? `${chat.agentName} is working…` : chat.agentName}
+                subtitle={`${chat.agentName} ${activity}`.trim()}
                 onPress={() => router.push({ pathname: '/chat/[id]', params: { id: chat.id } })}
                 onLongPress={() => askToDelete(chat)}
               />

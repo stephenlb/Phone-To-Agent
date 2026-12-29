@@ -2,6 +2,7 @@
 import { TaskClient, textPart, type TaskSession } from '@blocks-network/sdk';
 import {
   type AgentInfo,
+  type Approval,
   type BridgeEvent,
   type BridgeRequest,
   type BridgeResult,
@@ -80,6 +81,14 @@ export class Connection {
 
   async unpair(): Promise<void> {
     this.expect('unpair', await this.request({ op: 'unpair' }));
+  }
+
+  async approvals(requestId: string): Promise<Approval[]> {
+    return this.expect('approvals', await this.request({ op: 'approvals', requestId })).approvals;
+  }
+
+  async approve(approvalId: string, allow: boolean): Promise<void> {
+    this.expect('approve', await this.request({ op: 'approve', approvalId, allow }));
   }
 
   async chat(options: ChatOptions): Promise<ChatResult> {
@@ -190,7 +199,7 @@ export class Connection {
     }
   }
 
-  private expect<Op extends 'claim' | 'info' | 'chat' | 'unpair'>(op: Op, result: BridgeResult): Success<Op> {
+  private expect<Op extends BridgeRequest['op']>(op: Op, result: BridgeResult): Success<Op> {
     if (!result.ok) throw new Error(result.error);
     if (result.op !== op) throw new Error('Unexpected reply from the computer.');
     return result as Success<Op>;
