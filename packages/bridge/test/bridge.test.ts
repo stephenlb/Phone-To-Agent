@@ -9,12 +9,11 @@ import {
   type BridgeRequest,
   type BridgeResult,
   deriveDeviceKey,
-  EventOpener,
   fromBase64Url,
   generateKeyPair,
-  openResult,
   randomBytes,
   randomId,
+  ReplyOpener,
   sealRequest,
   toBase64Url,
 } from '@phone-to-agent/protocol';
@@ -36,20 +35,29 @@ function setup(agents: AgentConfig[] = [{ id: 'echo', name: 'Echo', type: 'custo
   const device = { id: randomId(), name: 'Phone', key: toBase64Url(randomBytes(32)), pairedAt: 'now' };
   store.writeDevice(device);
   const server = new BridgeServer(store);
-  const call = async (request: BridgeRequest, options: { from?: { id: string; key: string }; signal?: AbortSignal; onEvent?: (event: BridgeEvent, requestId: string) => void } = {}) => {
-    const from = options.from ?? device;
+  type From = { id: string; key: string };
+  /** Seals a request the way the app does: with a one-time key, unless it is one that fetches keys. */
+  const seal = async (request: BridgeRequest, from: From = device) => {
     const key = fromBase64Url(from.key);
-    const { requestId, envelope } = sealRequest(key, from.id, request);
-    const opener = new EventOpener(key, requestId);
+    let to: string | undefined;
+    if (request.op !== 'claim' && request.op !== 'info') {
+      const ask = sealRequest(key, from.id, { op: 'info' });
+      to = new ReplyOpener(key, ask).finish(await server.handle(ask.envelope, never, () => {})).oneTimeKeys[0];
+    }
+    const sent = sealRequest(key, from.id, request, to);
+    return { ...sent, opener: new ReplyOpener(key, sent) };
+  };
+  const call = async (request: BridgeRequest, options: { from?: From; signal?: AbortSignal; onEvent?: (event: BridgeEvent, requestId: string) => void } = {}) => {
+    const { requestId, envelope, opener } = await seal(request, options.from);
     const events: BridgeEvent[] = [];
     const chunks = await server.handle(envelope, options.signal ?? never, (sealed) => {
-      const event = opener.open(sealed)!;
+      const event = opener.event(sealed)!;
       events.push(event);
       options.onEvent?.(event, requestId);
     });
-    return { result: openResult(key, requestId, chunks), events, envelope };
+    return { ...opener.finish(chunks), events, envelope };
   };
-  return { store, server, device, call };
+  return { store, server, device, seal, call };
 }
 
 type Chat = Extract<BridgeResult, { op: 'chat' }>;
@@ -90,6 +98,41 @@ test('expired codes, unknown and revoked phones, and replays are refused', async
 
   store.removeDevice(device.id);
   await assert.rejects(call({ op: 'info' }), /not paired/);
+});
+
+test('one-time keys: used once, kept from forgeries, replaced, and gone after a restart', async () => {
+  const { store, server, device, seal, call } = setup();
+  const chat = { op: 'chat', agentId: 'echo', text: 'hi' } as const;
+  const sent = await seal(chat);
+  const envelope = JSON.parse(sent.envelope);
+
+  // Nobody can use up a key without knowing the device key.
+  const forged = JSON.stringify({ ...envelope, requestId: randomId(), sealed: 'AAAA' });
+  await assert.rejects(server.handle(forged, never, () => {}), /decrypted/);
+
+  const reply = sent.opener.finish(await server.handle(sent.envelope, never, () => {}));
+  assert.ok(reply.result.ok);
+  assert.ok(reply.oneTimeKeys.length > 0 && !reply.oneTimeKeys.includes(envelope.to));
+
+  // Used again for another message, the key is unknown and nothing runs.
+  const send = async (to: string, target = server) => {
+    const again = sealRequest(fromBase64Url(device.key), device.id, chat, to);
+    return new ReplyOpener(fromBase64Url(device.key), again).finish(await target.handle(again.envelope, never, () => assert.fail('ran'))).result;
+  };
+  const refused = await send(envelope.to);
+  assert.ok(!refused.ok && refused.isKeyUnknown);
+  const restarted = new BridgeServer(new Store(store.dir));
+  const afterRestart = await send(reply.oneTimeKeys[0]!, restarted);
+  assert.ok(!afterRestart.ok && afterRestart.isKeyUnknown);
+  // A repeat of a request that did run must not be told that it did not run.
+  await assert.rejects(server.handle(sent.envelope, never, () => {}), /Duplicate/);
+  await assert.rejects(restarted.handle(sent.envelope, never, () => {}), /Duplicate/);
+
+  // Unused keys do not pile up: the oldest are dropped.
+  const [oldest] = (await call({ op: 'info' })).oneTimeKeys;
+  for (let i = 0; i < 7; i++) await call({ op: 'info' });
+  const dropped = await send(oldest!);
+  assert.ok(!dropped.ok && dropped.isKeyUnknown);
 });
 
 test('a conversation keeps its session, across restarts, and belongs to one phone', async () => {

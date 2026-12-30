@@ -6,20 +6,24 @@ import {
   type BridgeRequest,
   type BridgeResult,
   deriveDeviceKey,
-  EventSealer,
   fromBase64Url,
   generateKeyPair,
   openRequest,
   parseEnvelope,
   type Progress,
   randomId,
+  ReplySealer,
   type SealedEvent,
-  sealResult,
   toBase64Url,
 } from '@phone-to-agent/protocol';
 import { adapters } from './agents/index.ts';
+import { OneTimeKeys } from './one-time-keys.ts';
 import type { Config, Device, Store } from './store.ts';
 
+/** Handed out with `info`. Allows this many messages before the first reply. */
+const NEW_KEYS = 10;
+/** Handed out with other replies: one for the key that was used, one to make up for lost replies. */
+const REPLACEMENT_KEYS = 2;
 const EVENT_FLUSH_MS = 100;
 const APPROVAL_TIMEOUT_MS = 30 * 60_000;
 
@@ -31,6 +35,7 @@ interface OpenApproval {
 
 export class BridgeServer {
   private readonly store: Store;
+  private readonly oneTimeKeys = new OneTimeKeys();
   private readonly busy = new Set<string>();
   private readonly approvals = new Map<string, OpenApproval>();
   /** Chat requests in progress, by request id. */
@@ -54,10 +59,20 @@ export class BridgeServer {
       throw new Error('The pairing code has expired.');
     }
     const key = fromBase64Url(device.key);
-    const request = openRequest(key, envelope);
-    if (!this.store.markSeen(envelope.requestId)) throw new Error('Duplicate request.');
+    // Comes first: a repeated request must never get the answer that it did not run.
+    if (this.store.hasSeen(envelope.requestId)) throw new Error('Duplicate request.');
+    const sealer = new ReplySealer(key, envelope);
+    const { to } = envelope;
+    const oneTimeKey = to ? this.oneTimeKeys.get(device.id, to) : undefined;
+    if (to && !oneTimeKey) {
+      const error = 'The computer was restarted. Please send the message again.';
+      return sealer.finish({ result: { ok: false, error, isKeyUnknown: true }, oneTimeKeys: [] });
+    }
+    const request = openRequest(key, envelope, oneTimeKey);
+    if (to) this.oneTimeKeys.erase(device.id, to);
+    this.store.markSeen(envelope.requestId);
 
-    const events = new EventBuffer(new EventSealer(key, envelope.requestId), send);
+    const events = new EventBuffer(sealer, send);
     let result: BridgeResult;
     try {
       result = await this.run(device, envelope.requestId, request, signal, events);
@@ -65,7 +80,10 @@ export class BridgeServer {
       result = { ok: false, error: signal.aborted ? 'Stopped.' : error instanceof Error ? error.message : String(error) };
     }
     events.flush();
-    return sealResult(key, envelope.requestId, result);
+    if (result.ok && result.op === 'unpair') this.oneTimeKeys.eraseAll(device.id);
+    const isLast = result.ok && (result.op === 'claim' || result.op === 'unpair');
+    const count = isLast ? 0 : request.op === 'info' ? NEW_KEYS : REPLACEMENT_KEYS;
+    return sealer.finish({ result, oneTimeKeys: this.oneTimeKeys.create(device.id, count) });
   }
 
   private async run(
@@ -205,12 +223,12 @@ function agentInfo(config: Config): AgentInfo[] {
 
 /** Merges bursts of small text deltas into fewer messages. */
 class EventBuffer {
-  private readonly sealer: EventSealer;
+  private readonly sealer: ReplySealer;
   private readonly send: (event: SealedEvent) => void;
   private text = '';
   private timer: NodeJS.Timeout | undefined;
 
-  constructor(sealer: EventSealer, send: (event: SealedEvent) => void) {
+  constructor(sealer: ReplySealer, send: (event: SealedEvent) => void) {
     this.sealer = sealer;
     this.send = send;
   }
@@ -221,14 +239,14 @@ class EventBuffer {
       this.timer ??= setTimeout(() => this.flush(), EVENT_FLUSH_MS);
     } else {
       this.flush();
-      this.send(this.sealer.seal(event));
+      this.send(this.sealer.event(event));
     }
   }
 
   flush(): void {
     clearTimeout(this.timer);
     this.timer = undefined;
-    if (this.text) this.send(this.sealer.seal({ type: 'delta', text: this.text }));
+    if (this.text) this.send(this.sealer.event({ type: 'delta', text: this.text }));
     this.text = '';
   }
 }

@@ -7,12 +7,11 @@ import {
   type BridgeResult,
   decodePairingCode,
   deriveDeviceKey,
-  EventOpener,
   fromBase64Url,
   generateKeyPair,
-  openResult,
   type Progress,
   RECEIVED,
+  ReplyOpener,
   type SealedEvent,
   sealRequest,
   toBase64Url,
@@ -31,6 +30,8 @@ export interface Credentials {
 export interface PendingRequest {
   taskId: string;
   requestId: string;
+  /** Opens the reply, and nothing else. Secret until then. */
+  secretKey: string;
 }
 
 export class OfflineError extends Error {
@@ -72,6 +73,10 @@ type Failure = Extract<BridgeResult, { ok: false }>;
 export type ChatResult = Success<'chat'> | Failure;
 
 const OFFLINE_AFTER_MS = 40_000;
+/** Older one-time keys are used first, and the computer drops very old ones. */
+const MAX_ONE_TIME_KEYS = 10;
+/** Must be well below the time for which the computer remembers requests. */
+const RESEND_WITHIN_MS = 60_000;
 
 let baseUrl: string | undefined;
 
@@ -84,6 +89,9 @@ export class Connection {
   private readonly credentials: Credentials;
   private readonly key: Uint8Array;
   private client: Promise<TaskClient> | undefined;
+  /** The computer's public keys for the next messages. Kept in memory only, so none is used twice. */
+  private oneTimeKeys: string[] = [];
+  private fetchingKeys: Promise<unknown> | undefined;
 
   constructor(credentials: Credentials) {
     this.credentials = credentials;
@@ -129,7 +137,7 @@ export class Connection {
   async resume(pending: PendingRequest, signal?: AbortSignal): Promise<ChatResult> {
     const client = await this.getClient();
     const session = await client.connect({ taskId: pending.taskId });
-    const result = await this.finish(session, pending.requestId, { signal });
+    const result = await this.finish(session, pending, { signal });
     return result.ok ? this.expect('chat', result) : result;
   }
 
@@ -146,25 +154,42 @@ export class Connection {
     return this.client;
   }
 
-  private async request(request: BridgeRequest, options: Partial<ChatOptions> = {}): Promise<BridgeResult> {
+  private async request(request: BridgeRequest, options: Partial<ChatOptions> = {}, isRetry = false): Promise<BridgeResult> {
     const client = await this.getClient();
-    options.signal?.throwIfAborted();
-    const { requestId, envelope } = sealRequest(this.key, this.credentials.deviceId, request);
+    const to = request.op === 'claim' || request.op === 'info' ? undefined : await this.takeOneTimeKey();
+    if (options.signal?.aborted) throw new StoppedError();
+    const sentAt = Date.now();
+    const { requestId, secretKey, envelope } = sealRequest(this.key, this.credentials.deviceId, request, to);
     const session = await client.sendMessage({
       agentName: this.credentials.agentName,
       requestParts: [textPart(envelope, 'request')],
       stream: Boolean(options.onEvent),
     });
-    options.onSent?.({ taskId: session.taskId, requestId });
-    return this.finish(session, requestId, options, true);
+    const pending = { taskId: session.taskId, requestId, secretKey };
+    options.onSent?.(pending);
+    const result = await this.finish(session, pending, options, true);
+    if (result.ok || !result.isKeyUnknown) return result;
+    // The computer was restarted and did not run this. Its answer is authenticated, so sending again is safe.
+    this.oneTimeKeys = [];
+    return isRetry || Date.now() - sentAt > RESEND_WITHIN_MS ? result : this.request(request, options, true);
+  }
+
+  private async takeOneTimeKey(): Promise<string> {
+    for (;;) {
+      const key = this.oneTimeKeys.shift();
+      if (key) return key;
+      this.fetchingKeys ??= this.info().finally(() => (this.fetchingKeys = undefined));
+      await this.fetchingKeys;
+    }
   }
 
   private async finish(
     session: TaskSession,
-    requestId: string,
+    pending: PendingRequest,
     { signal, detach, onEvent }: Pick<ChatOptions, 'signal' | 'detach' | 'onEvent'>,
     detectOffline = false,
   ): Promise<BridgeResult> {
+    const opener = new ReplyOpener(this.key, pending);
     let stopped = false;
     let offline = false;
     const stop = () => {
@@ -200,12 +225,11 @@ export class Connection {
     session.onProgress((event) => event.message === RECEIVED && acknowledged());
 
     if (onEvent) {
-      const opener = new EventOpener(this.key, requestId);
       session.onStream((ref) => {
         void (async () => {
           try {
             for await (const sealed of ref.open().events<SealedEvent>()) {
-              const event = opener.open(sealed);
+              const event = opener.event(sealed);
               if (event && !stopped) onEvent(event);
             }
           } catch {
@@ -221,7 +245,8 @@ export class Connection {
         const chunks = await Promise.all(
           session.listArtifacts().map(async (ref) => new TextDecoder().decode((await session.downloadArtifact(ref)).data)),
         );
-        const result = openResult(this.key, requestId, chunks);
+        const { result, oneTimeKeys } = opener.finish(chunks);
+        this.oneTimeKeys = [...this.oneTimeKeys, ...oneTimeKeys].slice(-MAX_ONE_TIME_KEYS);
         if (stopped && !result.ok) throw new StoppedError();
         return result;
       }

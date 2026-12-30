@@ -1,5 +1,5 @@
 /**
- * Phone to Agent wire protocol, v1. See docs/PROTOCOL.md.
+ * Phone to Agent wire protocol, v2. See docs/PROTOCOL.md.
  *
  * Shared by the bridge (Node) and the app (React Native), so it only uses
  * pure-JS crypto and web-standard globals (`crypto.getRandomValues`, TextEncoder).
@@ -107,7 +107,7 @@ export function generateKeyPair(): KeyPair {
 }
 
 /**
- * Long-term device key. Mixes an ephemeral X25519 exchange with the QR secret, so
+ * Long-term device key. It proves who is talking; message keys also need one-time keys. Mixes an ephemeral X25519 exchange with the QR secret, so
  * a photo of an already used QR code does not reveal later messages.
  */
 export function deriveDeviceKey(ownSecretKey: Uint8Array, peerPublicKey: Uint8Array, pairingSecret: Uint8Array): Uint8Array {
@@ -171,18 +171,43 @@ export type BridgeResult =
   | { ok: true; op: 'progress'; running: Progress[] }
   | { ok: true; op: 'approve' }
   | { ok: true; op: 'unpair' }
-  | { ok: false; error: string; conversationId?: string };
+  /** `isKeyUnknown`: the request was not read and did not run, because its one-time key is gone. */
+  | { ok: false; error: string; conversationId?: string; isKeyUnknown?: boolean };
 
 // ------------------------------------------------------------------ sealing
 
 type Direction = 'request' | 'event' | 'final';
 
+const NO_SECRET = new Uint8Array(0);
+
 /**
- * Every request gets its own keys (HKDF salted with its random id), one per
- * direction, so a simple counter is a safe nonce.
+ * Every message has its own key. It mixes the device key, which proves who is talking, with an
+ * X25519 exchange between single-use keys that are erased afterwards. A device key that is stolen
+ * later therefore does not open recorded messages. Each key has one direction, so a counter is a
+ * safe nonce.
  */
-function messageKey(deviceKey: Uint8Array, requestId: string, direction: Direction): Uint8Array {
-  return hkdf(sha256, deviceKey, encoder.encode(requestId), encoder.encode(`p2a/1 ${direction}`), 32);
+function messageKey(
+  deviceKey: Uint8Array,
+  shared: Uint8Array,
+  direction: Direction,
+  requestId: string,
+  phonePublicKey: string,
+  bridgePublicKey: string,
+): Uint8Array {
+  const secret = new Uint8Array([...deviceKey, ...shared]);
+  const context = `p2a/2 ${direction} ${phonePublicKey} ${bridgePublicKey}`;
+  const key = hkdf(sha256, secret, encoder.encode(requestId), encoder.encode(context), 32);
+  secret.fill(0);
+  shared.fill(0);
+  return key;
+}
+
+function exchange(ownSecretKey: Uint8Array, peerPublicKey: string): Uint8Array {
+  try {
+    return x25519.getSharedSecret(ownSecretKey, fromBase64Url(peerPublicKey));
+  } catch {
+    throw new Error('Message could not be decrypted.');
+  }
 }
 
 function counterNonce(seq: number): Uint8Array {
@@ -204,46 +229,79 @@ function open(key: Uint8Array, seq: number, aad: string, sealed: string): Uint8A
 }
 
 export interface RequestEnvelope {
-  v: 1;
+  v: 2;
   deviceId: string;
   requestId: string;
+  /** The phone's public key for this message. */
+  publicKey: string;
+  /** The bridge's one-time public key this is sealed to. Missing in `claim` and `info`, which fetch such keys. */
+  to?: string;
   sealed: string;
+}
+
+export interface SealedRequest {
+  requestId: string;
+  /** base64url. Opens the reply. Erase it afterwards. */
+  secretKey: string;
+  envelope: string;
 }
 
 export function sealRequest(
   deviceKey: Uint8Array,
   deviceId: string,
   request: BridgeRequest,
+  to?: string,
   now = Date.now(),
-): { requestId: string; envelope: string } {
+): SealedRequest {
   const requestId = randomId();
-  const plaintext = encoder.encode(JSON.stringify({ sentAt: now, request }));
-  const sealed = seal(messageKey(deviceKey, requestId, 'request'), 0, deviceId, plaintext);
-  const envelope: RequestEnvelope = { v: 1, deviceId, requestId, sealed };
-  return { requestId, envelope: JSON.stringify(envelope) };
+  const own = generateKeyPair();
+  const publicKey = toBase64Url(own.publicKey);
+  const shared = to ? exchange(own.secretKey, to) : NO_SECRET;
+  const key = messageKey(deviceKey, shared, 'request', requestId, publicKey, to ?? '');
+  const sealed = seal(key, 0, deviceId, encoder.encode(JSON.stringify({ sentAt: now, request })));
+  const envelope: RequestEnvelope = { v: 2, deviceId, requestId, publicKey, to, sealed };
+  return { requestId, secretKey: toBase64Url(own.secretKey), envelope: JSON.stringify(envelope) };
 }
 
 export function parseEnvelope(text: string): RequestEnvelope {
-  let value: Partial<RequestEnvelope> | null = null;
+  let value: (Partial<Omit<RequestEnvelope, 'v'>> & { v?: number }) | null = null;
   try {
     value = JSON.parse(text);
   } catch {
     // handled below
   }
+  if (value?.v === 1) throw new Error('The app is too old for this computer. Please update the app.');
   // Ids become file names on the bridge, so their alphabet is enforced here.
   const isId = (id: unknown) => typeof id === 'string' && /^[A-Za-z0-9_-]{22}$/.test(id);
-  if (value?.v !== 1 || !isId(value.deviceId) || !isId(value.requestId) || typeof value.sealed !== 'string') {
-    throw new Error('Not a Phone to Agent request.');
-  }
+  const isKey = (key: unknown) => typeof key === 'string' && /^[A-Za-z0-9_-]{43}$/.test(key);
+  const isValid =
+    value?.v === 2 &&
+    isId(value.deviceId) &&
+    isId(value.requestId) &&
+    isKey(value.publicKey) &&
+    (value.to === undefined || isKey(value.to)) &&
+    typeof value.sealed === 'string';
+  if (!isValid) throw new Error('Not a Phone to Agent request.');
   return value as RequestEnvelope;
 }
 
-export function openRequest(deviceKey: Uint8Array, envelope: RequestEnvelope, now = Date.now()): BridgeRequest {
-  const key = messageKey(deviceKey, envelope.requestId, 'request');
+/** `oneTimeSecret` belongs to `envelope.to`. Erase it once this succeeds. */
+export function openRequest(
+  deviceKey: Uint8Array,
+  envelope: RequestEnvelope,
+  oneTimeSecret?: Uint8Array,
+  now = Date.now(),
+): BridgeRequest {
+  const { requestId, publicKey, to } = envelope;
+  if (to && !oneTimeSecret) throw new Error('Message could not be decrypted.');
+  const shared = to ? exchange(oneTimeSecret!, publicKey) : NO_SECRET;
+  const key = messageKey(deviceKey, shared, 'request', requestId, publicKey, to ?? '');
   const { sentAt, request } = JSON.parse(decoder.decode(open(key, 0, envelope.deviceId, envelope.sealed)));
   if (typeof sentAt !== 'number' || Math.abs(now - sentAt) > MAX_CLOCK_SKEW_MS) {
     throw new Error('Request expired. Check that the phone and computer clocks are correct.');
   }
+  // Without a one-time key the content would not stay secret if the device key leaks.
+  if (!to && request?.op !== 'claim' && request?.op !== 'info') throw new Error('Unexpected request.');
   return request;
 }
 
@@ -252,80 +310,122 @@ export const REPLAY_WINDOW_MS = 2 * MAX_CLOCK_SKEW_MS;
 
 export interface SealedEvent {
   seq: number;
+  /** The bridge's public key for this reply. */
+  publicKey: string;
   sealed: string;
 }
 
-export class EventSealer {
-  private readonly key: Uint8Array;
+/** What a reply contains: the outcome, and one-time keys for the phone's next messages. */
+export interface Reply {
+  result: BridgeResult;
+  oneTimeKeys: string[];
+}
+
+/** Seals one reply, live events included, with a key pair of its own that is erased right away. */
+export class ReplySealer {
+  private readonly publicKey: string;
+  private readonly eventKey: Uint8Array;
+  private readonly finalKey: Uint8Array;
   private seq = 0;
 
-  constructor(deviceKey: Uint8Array, requestId: string) {
-    this.key = messageKey(deviceKey, requestId, 'event');
+  constructor(deviceKey: Uint8Array, { requestId, publicKey }: Pick<RequestEnvelope, 'requestId' | 'publicKey'>) {
+    const own = generateKeyPair();
+    this.publicKey = toBase64Url(own.publicKey);
+    const shared = exchange(own.secretKey, publicKey);
+    own.secretKey.fill(0);
+    const derive = (direction: Direction) =>
+      messageKey(deviceKey, shared.slice(), direction, requestId, publicKey, this.publicKey);
+    this.eventKey = derive('event');
+    this.finalKey = derive('final');
+    shared.fill(0);
   }
 
-  seal(event: BridgeEvent): SealedEvent {
+  event(event: BridgeEvent): SealedEvent {
     const seq = this.seq++;
-    return { seq, sealed: seal(this.key, seq, 'event', encoder.encode(JSON.stringify(event))) };
+    return { seq, publicKey: this.publicKey, sealed: seal(this.eventKey, seq, 'event', encoder.encode(JSON.stringify(event))) };
+  }
+
+  /** Returns one or more chunks. The chunk count is authenticated, so truncation is detected. */
+  finish(reply: Reply): string[] {
+    const plaintext = encoder.encode(JSON.stringify(reply));
+    const total = Math.max(1, Math.ceil(plaintext.length / FINAL_CHUNK_BYTES));
+    return Array.from({ length: total }, (_, index) => {
+      const chunk = plaintext.subarray(index * FINAL_CHUNK_BYTES, (index + 1) * FINAL_CHUNK_BYTES);
+      const sealed = seal(this.finalKey, index, `final/${total}`, chunk);
+      return JSON.stringify({ index, total, publicKey: this.publicKey, sealed });
+    });
   }
 }
 
-export class EventOpener {
-  private readonly key: Uint8Array;
+export class ReplyOpener {
+  private readonly deviceKey: Uint8Array;
+  private readonly requestId: string;
+  private readonly secretKey: Uint8Array;
+  private readonly publicKey: string;
+  private readonly keys = new Map<string, Uint8Array>();
   private next = 0;
 
-  constructor(deviceKey: Uint8Array, requestId: string) {
-    this.key = messageKey(deviceKey, requestId, 'event');
+  constructor(deviceKey: Uint8Array, { requestId, secretKey }: Pick<SealedRequest, 'requestId' | 'secretKey'>) {
+    this.deviceKey = deviceKey;
+    this.requestId = requestId;
+    this.secretKey = fromBase64Url(secretKey);
+    this.publicKey = toBase64Url(x25519.getPublicKey(this.secretKey));
   }
 
   /** Returns null for duplicates and stale events. */
-  open(event: SealedEvent): BridgeEvent | null {
+  event(event: SealedEvent): BridgeEvent | null {
     if (!Number.isInteger(event?.seq) || event.seq < this.next) return null;
-    const value = JSON.parse(decoder.decode(open(this.key, event.seq, 'event', event.sealed)));
+    const key = this.key('event', event.publicKey);
+    const value = JSON.parse(decoder.decode(open(key, event.seq, 'event', event.sealed)));
     this.next = event.seq + 1;
     return value;
   }
-}
 
-/** Seals a result as one or more chunks. The chunk count is authenticated, so truncation is detected. */
-export function sealResult(deviceKey: Uint8Array, requestId: string, result: BridgeResult): string[] {
-  const key = messageKey(deviceKey, requestId, 'final');
-  const plaintext = encoder.encode(JSON.stringify(result));
-  const total = Math.max(1, Math.ceil(plaintext.length / FINAL_CHUNK_BYTES));
-  return Array.from({ length: total }, (_, index) => {
-    const chunk = plaintext.subarray(index * FINAL_CHUNK_BYTES, (index + 1) * FINAL_CHUNK_BYTES);
-    return JSON.stringify({ index, total, sealed: seal(key, index, `final/${total}`, chunk) });
-  });
-}
+  finish(chunks: string[]): Reply {
+    const parts = new Map<number, Uint8Array>();
+    let total = 0;
+    for (const text of chunks) {
+      const chunk = JSON.parse(text) as { index: number; total: number; publicKey: string; sealed: string };
+      parts.set(chunk.index, open(this.key('final', chunk.publicKey), chunk.index, `final/${chunk.total}`, chunk.sealed));
+      total = chunk.total;
+    }
+    if (total === 0 || parts.size !== total) throw new Error('The reply is incomplete.');
+    const ordered = Array.from({ length: total }, (_, i) => parts.get(i)!);
+    const joined = new Uint8Array(ordered.reduce((sum, part) => sum + part.length, 0));
+    let offset = 0;
+    for (const part of ordered) {
+      joined.set(part, offset);
+      offset += part.length;
+    }
+    return JSON.parse(decoder.decode(joined));
+  }
 
-export function openResult(deviceKey: Uint8Array, requestId: string, chunks: string[]): BridgeResult {
-  const key = messageKey(deviceKey, requestId, 'final');
-  const parts = new Map<number, Uint8Array>();
-  let total = 0;
-  for (const text of chunks) {
-    const chunk = JSON.parse(text) as { index: number; total: number; sealed: string };
-    parts.set(chunk.index, open(key, chunk.index, `final/${chunk.total}`, chunk.sealed));
-    total = chunk.total;
+  private key(direction: Direction, bridgePublicKey: string): Uint8Array {
+    const id = `${direction} ${bridgePublicKey}`;
+    let key = this.keys.get(id);
+    if (!key) {
+      const shared = exchange(this.secretKey, bridgePublicKey);
+      key = messageKey(this.deviceKey, shared, direction, this.requestId, this.publicKey, bridgePublicKey);
+      this.keys.clear(); // One reply has one key pair, so there is never a reason to keep more.
+      this.keys.set(id, key);
+    }
+    return key;
   }
-  if (total === 0 || parts.size !== total) throw new Error('The reply is incomplete.');
-  const ordered = Array.from({ length: total }, (_, i) => parts.get(i)!);
-  const joined = new Uint8Array(ordered.reduce((sum, part) => sum + part.length, 0));
-  let offset = 0;
-  for (const part of ordered) {
-    joined.set(part, offset);
-    offset += part.length;
-  }
-  return JSON.parse(decoder.decode(joined));
 }
 
 // ---------------------------------------------------------- data at rest
 
+/** "p2a/1" is part of the format of data that is already stored. */
+const storageKey = (key: Uint8Array, salt: string) =>
+  hkdf(sha256, key, encoder.encode(salt), encoder.encode('p2a/1 final'), 32);
+
 /** Encrypts data the app stores on the phone. */
 export function sealLocal(key: Uint8Array, name: string, text: string): string {
   const salt = randomId();
-  return `${salt}.${seal(messageKey(key, salt, 'final'), 0, `local/${name}`, encoder.encode(text))}`;
+  return `${salt}.${seal(storageKey(key, salt), 0, `local/${name}`, encoder.encode(text))}`;
 }
 
 export function openLocal(key: Uint8Array, name: string, stored: string): string {
   const [salt, sealed] = stored.split('.');
-  return decoder.decode(open(messageKey(key, salt!, 'final'), 0, `local/${name}`, sealed ?? ''));
+  return decoder.decode(open(storageKey(key, salt!), 0, `local/${name}`, sealed ?? ''));
 }

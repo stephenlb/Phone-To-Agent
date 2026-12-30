@@ -87,11 +87,15 @@ export class Store {
     this.write('conversations.json', this.conversations);
   }
 
+  hasSeen(requestId: string): boolean {
+    this.seen ??= this.read('seen.json') ?? {};
+    return Object.hasOwn(this.seen, requestId);
+  }
+
   /** Records a request id. Returns false if it was already used. Survives restarts. */
   markSeen(requestId: string, now = Date.now()): boolean {
-    this.seen ??= this.read('seen.json') ?? {};
-    if (Object.hasOwn(this.seen, requestId)) return false;
-    this.seen = Object.fromEntries(Object.entries(this.seen).filter(([, at]) => now - at < REPLAY_WINDOW_MS));
+    if (this.hasSeen(requestId)) return false;
+    this.seen = Object.fromEntries(Object.entries(this.seen!).filter(([, at]) => now - at < REPLAY_WINDOW_MS));
     this.seen[requestId] = now;
     this.write('seen.json', this.seen);
     return true;

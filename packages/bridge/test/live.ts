@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Connection, DetachedError, pairWithCode, StoppedError } from '@phone-to-agent/client';
+import { Connection, DetachedError, pairWithCode, type PendingRequest, StoppedError } from '@phone-to-agent/client';
 import { encodePairingCode, randomBytes, randomId, toBase64Url } from '@phone-to-agent/protocol';
 import type { AgentConfig } from '../src/agents/index.ts';
 import { connect } from '../src/blocks.ts';
@@ -34,7 +34,8 @@ store.writeConfig({
     node('hang', `setInterval(() => {}, 1000)`),
   ],
 });
-const disconnect = await connect(store.readConfig(), new BridgeServer(store));
+let server = new BridgeServer(store);
+const disconnect = await connect(store.readConfig(), { handle: (...request: Parameters<BridgeServer['handle']>) => server.handle(...request) } as BridgeServer);
 step('bridge online');
 
 const deviceId = randomId();
@@ -69,7 +70,7 @@ await Promise.all([
   (async () => {
     // Leaving a chat: the connection closes, progress is still visible, and it can be stopped.
     const detach = new AbortController();
-    let pending = { taskId: '', requestId: '' };
+    let pending = { taskId: '', requestId: '', secretKey: '' };
     const left = phone.chat({ agentId: 'slow', text: 'hi', detach: detach.signal, onEvent: () => detach.abort(), onSent: (p) => (pending = p) });
     await assert.rejects(left, DetachedError);
     const [progress] = await phone.progress([pending.requestId], pending.requestId);
@@ -89,7 +90,7 @@ await Promise.all([
   (async () => {
     // The app is killed right after sending, and opened again once the agent is done.
     const doomed = new Connection(paired.credentials);
-    const pending = await new Promise<{ taskId: string; requestId: string }>((resolve) => {
+    const pending = await new Promise<PendingRequest>((resolve) => {
       doomed.chat({ agentId: 'slow', text: 'hi', onSent: resolve }).catch(() => {});
     });
     doomed.close();
@@ -101,6 +102,14 @@ await Promise.all([
     step('picked up a finished reply after a restart');
   })(),
 ]);
+
+// The computer restarts and loses its one-time keys. The phone notices and sends the message again.
+server = new BridgeServer(new Store(home));
+let sent = 0;
+const recovered = await phone.chat({ agentId: 'slow', text: 'hi', onSent: () => sent++ });
+assert.ok(recovered.ok && recovered.text === 'w0 w1 w2 w3 w4 w5 ');
+assert.equal(sent, 2);
+step('recovered from a restart');
 
 await phone.unpair();
 await assert.rejects(phone.info(), /not paired|could not/i);

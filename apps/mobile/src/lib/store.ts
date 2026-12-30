@@ -160,6 +160,7 @@ export async function pairComputer(code: string, deviceName: string): Promise<vo
   await setSecret(`computer.${credentials.deviceId}`, JSON.stringify(credentials));
   setState({ computers: [...state.computers, { id: credentials.deviceId, name, agents }], online: { ...state.online, [credentials.deviceId]: true } });
   await saveComputers();
+  refreshComputer(credentials.deviceId).catch(() => {}); // fetches keys, so that the first message goes out faster
 }
 
 export async function refreshComputer(id: string): Promise<void> {
@@ -348,7 +349,10 @@ async function settle(chatId: string, messageId: string, run: () => Promise<Chat
 function failUnsentMessages(): void {
   for (const chat of Object.values(state.chats)) {
     for (const { id, status, pending } of chat.messages) {
-      if (status === 'working' && !pending) updateMessage(chat.id, id, () => ({ status: 'failed', error: 'Not sent.' }));
+      if (status !== 'working') continue;
+      if (!pending) updateMessage(chat.id, id, () => ({ status: 'failed', error: 'Not sent.' }));
+      // Sent by a version of the app that did not have a key per message.
+      else if (!pending.secretKey) updateMessage(chat.id, id, () => ({ status: 'failed', error: 'The app was updated. Please send this again.' }));
     }
   }
 }

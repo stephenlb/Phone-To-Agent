@@ -18,12 +18,11 @@ Each request is one Blocks task.
 
 | Part | Carried by | Content |
 |---|---|---|
-| Request | task input | `{ v, deviceId, requestId, sealed }` |
-| Live events | task stream | `{ seq, sealed }`: text and tool use |
-| Result | task artifacts | `{ index, total, sealed }`: the authoritative reply, in chunks of 8 KB |
+| Request | task input | `{ v, deviceId, requestId, publicKey, to, sealed }` |
+| Live events | task stream | `{ seq, publicKey, sealed }`: text and tool use |
+| Result | task artifacts | `{ index, total, publicKey, sealed }`: the authoritative reply, in chunks of 8 KB |
 
-- Every request has a random id and its own keys: `HKDF(device key, salt = requestId)`, one per direction. Nonces are
-  counters under those single-use keys.
+- Every request and every reply has a new key pair; see below. Nonces are counters under those single-use keys.
 - Requests carry a timestamp. The bridge refuses anything over 10 minutes old and remembers request ids for 20
   minutes, including across restarts, so a recorded request cannot be replayed.
 - The number of result chunks is authenticated, so a shortened reply is detected.
@@ -32,6 +31,24 @@ Each request is one Blocks task.
 - Only the chat on screen has a live connection, because phones allow few at a time. The app asks for the progress of
   the others in one encrypted request every 5 seconds.
 - If the bridge does not acknowledge within 40 seconds, the phone cancels, so that an old message does not run later.
+
+## A new key for every message
+
+| Message | Sealed with an exchange between |
+|---|---|
+| Request | a new key pair of the phone, and a one-time key of the bridge (`to`) |
+| Reply, with its live events | the phone's key pair from the request, and a new key pair of the bridge |
+
+- The message key is `HKDF(device key + X25519 shared secret, salt = requestId)`, bound to the direction and to both
+  public keys. The device key proves who is talking. The exchange keeps the content secret even if the device key leaks.
+- Each side erases a secret key after its single use: the bridge once it has read the request, the phone once it has the
+  reply. Until then the phone keeps it in the encrypted chat, so that a reply can be picked up after a restart.
+- Every reply brings new one-time keys. The phone keeps up to 10, so chats can run side by side and a lost reply does no
+  harm. The bridge keeps up to 64 per phone, in memory only.
+- The phone gets its first keys with an `info` request, which is sealed with the device key only and says nothing but
+  "info". The bridge refuses anything else without a one-time key.
+- After a bridge restart its one-time keys are gone. It then says, in an authenticated reply, that it did not run the
+  request, and the phone gets new keys and sends it again, once. A request that did run never gets this answer.
 
 ## What is protected
 
@@ -49,8 +66,9 @@ there. On the computer, keys are in `~/.phone-to-agent`, readable only by your u
 
 - **The phone holds your Blocks API key.** Blocks requires a credential, and this avoids running a server. If you lose
   a phone, `revoke` it *and* disable the key in the Blocks dashboard. Use a separate key for this project.
-- **No forward secrecy after pairing.** Someone who records your traffic and later steals a device key can read those
-  recordings. Pair again to get a new key.
+- **A stolen device key still lets the thief act as your phone** until you `revoke` it. It does not open recorded
+  messages, but the phone's own chat history and the agents' logs on the computer are readable to whoever gets into them.
+- **Erasing is best effort.** JavaScript can leave copies of a key in memory for a while.
 - **The pairing code is a secret.** Whoever scans it first is paired. If your phone then fails to pair, run `devices`
   and revoke the stranger.
 - Your agents still send your conversations to their own model providers.
