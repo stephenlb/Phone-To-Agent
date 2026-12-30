@@ -5,6 +5,9 @@ import { showError } from '../lib/dialogs';
 import { initStore, useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
 
+// Lets every screen go back to the list, also when it was opened directly or reloaded.
+export const unstable_settings = { anchor: 'index' };
+
 export default function Layout() {
   const theme = useTheme();
   const { ready } = useStore();

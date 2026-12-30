@@ -27,7 +27,7 @@ export default function Pair() {
     setError('');
     try {
       await pairComputer(value, Device.deviceName ?? Device.modelName ?? 'Phone');
-      router.back();
+      router.dismissTo('/');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
