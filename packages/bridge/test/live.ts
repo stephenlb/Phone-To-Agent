@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Connection, pairWithCode, StoppedError } from '@phone-to-agent/client';
+import { Connection, DetachedError, pairWithCode, StoppedError } from '@phone-to-agent/client';
 import { encodePairingCode, randomBytes, randomId, toBase64Url } from '@phone-to-agent/protocol';
 import type { AgentConfig } from '../src/agents/index.ts';
 import { connect } from '../src/blocks.ts';
@@ -65,6 +65,26 @@ await Promise.all([
     setTimeout(() => controller.abort(), 4000);
     await assert.rejects(running, StoppedError);
     step('stopped a running agent');
+  })(),
+  (async () => {
+    // Leaving a chat: the connection closes, progress is still visible, and it can be stopped.
+    const detach = new AbortController();
+    let pending = { taskId: '', requestId: '' };
+    const left = phone.chat({ agentId: 'slow', text: 'hi', detach: detach.signal, onEvent: () => detach.abort(), onSent: (p) => (pending = p) });
+    await assert.rejects(left, DetachedError);
+    const [progress] = await phone.progress([pending.requestId], pending.requestId);
+    assert.match(progress?.text ?? '', /^w0/);
+    const result = await phone.resume(pending);
+    assert.ok(result.ok && result.text.startsWith('w0'));
+
+    const leave = new AbortController();
+    leave.abort();
+    const hanging = phone.chat({ agentId: 'hang', text: 'hi', detach: leave.signal, onEvent: () => {}, onSent: (p) => (pending = p) });
+    await assert.rejects(hanging, DetachedError);
+    await phone.cancel(pending);
+    const stopped = await phone.resume(pending).catch((error) => error);
+    assert.ok(stopped instanceof StoppedError || stopped.error === 'Stopped.', String(stopped));
+    step('left chats, checked on them, and stopped one');
   })(),
   (async () => {
     // The app is killed right after sending, and opened again once the agent is done.

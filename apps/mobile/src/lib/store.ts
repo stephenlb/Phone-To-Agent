@@ -4,15 +4,15 @@ import {
   type ChatResult,
   Connection,
   type Credentials,
-  OfflineError,
+  DetachedError,
   pairWithCode,
   type PendingRequest,
-  StoppedError,
 } from '@phone-to-agent/client';
 import {
   type AgentInfo,
   type Approval,
   type BridgeEvent,
+  type ToolUse,
   fromBase64Url,
   openLocal,
   randomBytes,
@@ -22,6 +22,7 @@ import {
 } from '@phone-to-agent/protocol';
 import { useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
+import { showError } from './dialogs';
 import { deleteSecret, getSecret, setSecret } from './secrets';
 
 export interface Computer {
@@ -29,11 +30,6 @@ export interface Computer {
   id: string;
   name: string;
   agents: AgentInfo[];
-}
-
-export interface ToolUse {
-  name: string;
-  detail?: string;
 }
 
 export interface Message {
@@ -63,9 +59,11 @@ interface State {
   ready: boolean;
   computers: Computer[];
   chats: Record<string, Chat>;
+  /** By computer id. Missing while unknown. */
+  online: Record<string, boolean>;
 }
 
-let state: State = { ready: false, computers: [], chats: {} };
+let state: State = { ready: false, computers: [], chats: {}, online: {} };
 const listeners = new Set<() => void>();
 
 function setState(patch: Partial<State>): void {
@@ -119,8 +117,18 @@ export function initStore(): Promise<void> {
       if (chat && computers.some((computer) => computer.id === chat.computerId)) chats[chat.id] = chat;
     }
     setState({ ready: true, computers, chats });
-    pickUpReplies();
-    AppState.addEventListener('change', (status) => status === 'active' && pickUpReplies());
+    failUnsentMessages();
+    const resume = () => {
+      checkProgress();
+      // Failures show up as "Offline" in the list.
+      for (const { id } of state.computers) refreshComputer(id).catch(() => {});
+    };
+    resume();
+    AppState.addEventListener('change', (status) => {
+      // Live connections do not survive the background.
+      if (status === 'background') for (const { detach } of live.values()) detach.abort();
+      if (status === 'active') resume();
+    });
   })();
   return loading;
 }
@@ -146,13 +154,23 @@ function connectionTo(computerId: string): Promise<Connection> {
 export async function pairComputer(code: string, deviceName: string): Promise<void> {
   const { credentials, name, agents } = await pairWithCode(code, deviceName);
   await setSecret(`computer.${credentials.deviceId}`, JSON.stringify(credentials));
-  setState({ computers: [...state.computers, { id: credentials.deviceId, name, agents }] });
+  setState({ computers: [...state.computers, { id: credentials.deviceId, name, agents }], online: { ...state.online, [credentials.deviceId]: true } });
   await saveComputers();
 }
 
 export async function refreshComputer(id: string): Promise<void> {
-  const { computerName: name, agents } = await (await connectionTo(id)).info();
-  setState({ computers: state.computers.map((computer) => (computer.id === id ? { id, name, agents } : computer)) });
+  let info;
+  try {
+    info = await (await connectionTo(id)).info();
+  } catch (error) {
+    setState({ online: { ...state.online, [id]: false } });
+    throw error;
+  }
+  const { computerName: name, agents } = info;
+  setState({
+    computers: state.computers.map((computer) => (computer.id === id ? { id, name, agents } : computer)),
+    online: { ...state.online, [id]: true },
+  });
   await saveComputers();
 }
 
@@ -168,7 +186,7 @@ export async function removeComputer(id: string): Promise<boolean> {
   }
   connections.delete(id);
   const removed = Object.values(state.chats).filter((chat) => chat.computerId === id);
-  for (const chat of removed) for (const message of chat.messages) stopMessage(message.id);
+  for (const chat of removed) stopChat(chat.id);
   await deleteSecret(`computer.${id}`);
   await Promise.all(removed.map((chat) => AsyncStorage.removeItem(`chat.${chat.id}`)));
   setState({
@@ -181,6 +199,14 @@ export async function removeComputer(id: string): Promise<boolean> {
 
 // ------------------------------------------------------------------- chats
 
+export type Activity = 'permission' | 'working' | 'idle';
+
+export function chatActivity(chat: Chat): Activity {
+  const last = chat.messages.at(-1);
+  if (last?.status !== 'working') return 'idle';
+  return last.approvals?.length ? 'permission' : 'working';
+}
+
 export function createChat(computerId: string, agent: AgentInfo): string {
   const id = randomId();
   const chat: Chat = { id, computerId, agentId: agent.id, agentName: agent.name, updatedAt: Date.now(), messages: [] };
@@ -189,7 +215,7 @@ export function createChat(computerId: string, agent: AgentInfo): string {
 }
 
 export async function deleteChat(id: string): Promise<void> {
-  for (const message of state.chats[id]?.messages ?? []) stopMessage(message.id);
+  stopChat(id);
   const { [id]: _, ...chats } = state.chats;
   setState({ chats });
   await AsyncStorage.removeItem(`chat.${id}`);
@@ -209,11 +235,40 @@ function updateMessage(chatId: string, messageId: string, update: (message: Mess
 const findMessage = (chatId: string, messageId: string) =>
   state.chats[chatId]?.messages.find((message) => message.id === messageId);
 
-/** One per working message. */
-const controllers = new Map<string, AbortController>();
+interface Live {
+  chatId: string;
+  /** Stops the agent. */
+  stop: AbortController;
+  /** Closes the connection only. */
+  detach: AbortController;
+}
 
-export function stopMessage(messageId: string): void {
-  controllers.get(messageId)?.abort();
+/** Messages with a live connection, by message id. The other working messages are checked by polling. */
+const live = new Map<string, Live>();
+
+let openChatId: string | undefined;
+
+/** Only the chat on screen stays connected, because phones allow few connections at a time. */
+export function setOpenChat(id: string | undefined): void {
+  openChatId = id;
+  for (const { chatId, detach } of live.values()) if (chatId !== id) detach.abort();
+  checkProgress();
+}
+
+/** Stops the agent if it is working on this chat. */
+export function stopChat(chatId: string): void {
+  const chat = state.chats[chatId];
+  const last = chat?.messages.at(-1);
+  if (!chat || last?.status !== 'working') return;
+  const connected = live.get(last.id);
+  if (connected) connected.stop.abort();
+  else if (last.pending) {
+    const { pending } = last;
+    connectionTo(chat.computerId)
+      .then((connection) => connection.cancel(pending))
+      .then(checkProgress)
+      .catch((error) => showError('Could not stop the agent', error));
+  }
 }
 
 export function sendMessage(chatId: string, text: string): void {
@@ -223,15 +278,16 @@ export function sendMessage(chatId: string, text: string): void {
   const answer: Message = { id: randomId(), role: 'agent', text: '', tools: [], status: 'working' };
   updateChat(chatId, () => ({ updatedAt: Date.now(), messages: [...chat.messages, question, answer] }));
 
-  const controller = new AbortController();
-  controllers.set(answer.id, controller);
+  const { stop, detach } = { stop: new AbortController(), detach: new AbortController() };
+  live.set(answer.id, { chatId, stop, detach });
   void saveChat(chatId);
   void settle(chatId, answer.id, async () =>
     (await connectionTo(chat.computerId)).chat({
       agentId: chat.agentId,
       text,
       conversationId: chat.conversationId,
-      signal: controller.signal,
+      signal: stop.signal,
+      detach: detach.signal,
       onSent: (pending) => {
         updateMessage(chatId, answer.id, () => ({ pending }));
         void saveChat(chatId);
@@ -271,63 +327,92 @@ async function settle(chatId: string, messageId: string, run: () => Promise<Chat
     conversationId = result.conversationId;
     outcome = result.ok ? { status: 'done', text: result.text } : { status: 'failed', error: result.error };
   } catch (error) {
-    // Losing the connection does not stop the agent. Leave the message as working;
-    // the reply is picked up when the app comes back to the foreground.
-    const final = error instanceof OfflineError || error instanceof StoppedError;
-    const isNetworkError = !final && error instanceof TypeError;
-    if (isNetworkError && findMessage(chatId, messageId)?.pending) return;
+    live.delete(messageId);
+    // Losing the connection does not stop the agent, so keep checking on it.
+    const goesOn = error instanceof DetachedError || error instanceof TypeError; // fetch throws TypeError when offline
+    if (goesOn && findMessage(chatId, messageId)?.pending) return checkProgress();
     outcome = { status: 'failed', error: error instanceof Error ? error.message : String(error) };
   }
-  // The original request and a pick-up can both finish; the first one wins.
+  live.delete(messageId);
   if (findMessage(chatId, messageId)?.status !== 'working') return;
-  controllers.delete(messageId);
   updateMessage(chatId, messageId, () => ({ ...outcome, pending: undefined, approvals: undefined }));
   updateChat(chatId, (chat) => ({ updatedAt: Date.now(), conversationId: conversationId ?? chat.conversationId }));
   await saveChat(chatId);
 }
 
-const pickingUp = new Set<string>();
-
-const APPROVAL_POLL_MS = 5000;
-
-/** After a reconnect there are no live events, so ask whether the agent needs permission. */
-async function watchApprovals(chat: Chat, messageId: string, requestId: string): Promise<void> {
-  while (findMessage(chat.id, messageId)?.status === 'working' && AppState.currentState === 'active') {
-    try {
-      const approvals = await (await connectionTo(chat.computerId)).approvals(requestId);
-      updateMessage(chat.id, messageId, (message) =>
-        message.status === 'working' ? { approvals: approvals.filter(({ id }) => !answered.has(id)) } : {},
-      );
-    } catch {
-      // Offline for now. Try again.
+/** For messages that were still being sent when the app was closed. */
+function failUnsentMessages(): void {
+  for (const chat of Object.values(state.chats)) {
+    for (const { id, status, pending } of chat.messages) {
+      if (status === 'working' && !pending) updateMessage(chat.id, id, () => ({ status: 'failed', error: 'Not sent.' }));
     }
-    await new Promise((resolve) => setTimeout(resolve, APPROVAL_POLL_MS));
   }
 }
 
-const watching = new Set<string>();
+const OPEN_CHAT_POLL_MS = 1500;
+const BACKGROUND_POLL_MS = 5000;
 
-/** Reconnects to messages that were in progress when the app was suspended or closed. */
-function pickUpReplies(): void {
-  for (const chat of Object.values(state.chats)) {
-    for (const { id, status, pending } of chat.messages) {
-      if (status !== 'working') continue;
-      if (pending && !watching.has(id)) {
-        watching.add(id);
-        void watchApprovals(chat, id, pending.requestId).finally(() => watching.delete(id));
+/** Messages that have ended and whose outcome is being fetched. */
+const settling = new Set<string>();
+
+/** Running polls by computer id. Calling the function skips the current pause. */
+const polls = new Map<string, () => void>();
+
+/** Checks on working messages without a live connection, now and then regularly until they are done. */
+function checkProgress(): void {
+  for (const { id } of state.computers) {
+    const hurry = polls.get(id);
+    if (hurry) hurry();
+    else void poll(id);
+  }
+}
+
+async function poll(computerId: string): Promise<void> {
+  let again = false;
+  let wake = () => {};
+  polls.set(computerId, () => {
+    again = true;
+    wake();
+  });
+  for (;;) {
+    const waiting = Object.values(state.chats).flatMap((chat) => {
+      const message = chat.messages.at(-1);
+      const detached = chat.computerId === computerId && message?.status === 'working' && !live.has(message.id) && !settling.has(message.id);
+      return detached && message.pending ? [{ chatId: chat.id, id: message.id, pending: message.pending }] : [];
+    });
+    if (waiting.length === 0 || AppState.currentState === 'background') {
+      polls.delete(computerId);
+      return;
+    }
+    again = false;
+    const open = waiting.find(({ chatId }) => chatId === openChatId);
+    try {
+      const connection = await connectionTo(computerId);
+      const running = await connection.progress(waiting.map(({ pending }) => pending.requestId), open?.pending.requestId);
+      for (const { chatId, id, pending } of waiting) {
+        const progress = running.find(({ requestId }) => requestId === pending.requestId);
+        if (!progress) {
+          settling.add(id);
+          void settle(chatId, id, () => connection.resume(pending)).finally(() => {
+            settling.delete(id);
+            checkProgress();
+          });
+        } else {
+          const { text, tools } = progress;
+          const approvals = progress.approvals.filter((approval) => !answered.has(approval.id));
+          updateMessage(chatId, id, (message) =>
+            message.status === 'working' ? { approvals, text: text ?? message.text, tools: tools ?? message.tools } : {},
+          );
+        }
       }
-      if (pickingUp.has(id)) continue;
-      if (!pending) {
-        // Closed before the message was sent. Without a controller, it is not being sent now either.
-        if (!controllers.has(id)) updateMessage(chat.id, id, () => ({ status: 'failed', error: 'Not sent.' }));
-        continue;
-      }
-      const controller = controllers.get(id) ?? new AbortController();
-      controllers.set(id, controller);
-      pickingUp.add(id);
-      void settle(chat.id, id, async () => (await connectionTo(chat.computerId)).resume(pending, controller.signal)).finally(
-        () => pickingUp.delete(id),
-      );
+    } catch {
+      // Offline for now. Try again.
+    }
+    if (!again) {
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+        setTimeout(resolve, open ? OPEN_CHAT_POLL_MS : BACKGROUND_POLL_MS);
+      });
     }
   }
 }

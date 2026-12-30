@@ -29,6 +29,8 @@ Each request is one Blocks task.
 - The number of result chunks is authenticated, so a shortened reply is detected.
 - Permission requests travel as encrypted live events, and answers as separate requests. Only the phone that started the
   chat can see or answer them, once. Characters that could disguise a command are shown as codes.
+- Only the chat on screen has a live connection, because phones allow few at a time. The app asks for the progress of
+  the others in one encrypted request every 5 seconds.
 - If the bridge does not acknowledge within 40 seconds, the phone cancels, so that an old message does not run later.
 
 ## What is protected

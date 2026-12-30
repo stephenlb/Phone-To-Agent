@@ -206,9 +206,13 @@ test('approvals: the phone sees the full command and its answer decides', async 
         if (event.type !== 'approval') return;
         assert.deepEqual({ ...event.approval, id: '' }, { id: '', tool: 'Bash', detail: 'rm -r build' });
         const answer = { op: 'approve', approvalId: event.approval.id, allow } as const;
-        assert.deepEqual((await call({ op: 'approvals', requestId })).result, { ok: true, op: 'approvals', approvals: [event.approval] });
+        const ask = { op: 'progress' as const, requestIds: [requestId, 'other'] };
+        const brief = { requestId, approvals: [event.approval] };
+        assert.deepEqual((await call(ask)).result, { ok: true, op: 'progress', running: [brief] });
+        const full = (await call({ ...ask, detail: requestId })).result;
+        assert.deepEqual(full, { ok: true, op: 'progress', running: [{ ...brief, text: '', tools: [] }] });
         // Another paired phone can neither see nor answer it.
-        assert.deepEqual((await call({ op: 'approvals', requestId }, { from: other })).result, { ok: true, op: 'approvals', approvals: [] });
+        assert.deepEqual((await call(ask, { from: other })).result, { ok: true, op: 'progress', running: [] });
         assert.equal((await call({ ...answer, allow: true }, { from: other })).result.ok, false);
         assert.ok((await call(answer)).result.ok);
         assert.match(((await call(answer)).result as { error: string }).error, /already answered/);

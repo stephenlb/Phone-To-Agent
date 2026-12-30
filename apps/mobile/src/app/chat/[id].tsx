@@ -1,10 +1,10 @@
-import { Stack, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ApprovalCard } from '../../components/approval-card';
 import { Markdown } from '../../components/markdown';
-import { type Message, sendMessage, stopMessage, useStore } from '../../lib/store';
+import { type Message, sendMessage, setOpenChat, stopChat, useStore } from '../../lib/store';
 import { useTheme } from '../../lib/theme';
 
 // Approximate native header height, which the keyboard offset must include.
@@ -17,6 +17,12 @@ export default function ChatScreen() {
   const { chats, computers } = useStore();
   const [draft, setDraft] = useState('');
   const chat = chats[id];
+  useFocusEffect(
+    useCallback(() => {
+      setOpenChat(id);
+      return () => setOpenChat(undefined);
+    }, [id]),
+  );
 
   if (!chat) return <Text style={[styles.hint, { color: theme.muted }]}>This chat no longer exists.</Text>;
 
@@ -65,7 +71,7 @@ export default function ChatScreen() {
           accessibilityRole="button"
           accessibilityLabel={working ? 'Stop' : 'Send'}
           disabled={!working && !canSend}
-          onPress={working ? () => stopMessage(working.id) : send}
+          onPress={working ? () => stopChat(chat.id) : send}
           style={[styles.send, { backgroundColor: theme.accent, opacity: working || canSend ? 1 : 0.4 }]}
         >
           <Text style={[styles.sendIcon, { color: theme.onAccent }]}>{working ? '■' : '↑'}</Text>

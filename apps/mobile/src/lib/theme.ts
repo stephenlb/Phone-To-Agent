@@ -9,6 +9,8 @@ const light = {
   accent: '#0a66d8',
   onAccent: '#ffffff',
   danger: '#c02626',
+  attention: '#a35a00',
+  online: '#1f8a4c',
 };
 
 const dark: typeof light = {
@@ -20,6 +22,8 @@ const dark: typeof light = {
   accent: '#3b8cf5',
   onAccent: '#ffffff',
   danger: '#ff7070',
+  attention: '#f0a030',
+  online: '#4cc27d',
 };
 
 export const useTheme = () => (useColorScheme() === 'dark' ? dark : light);

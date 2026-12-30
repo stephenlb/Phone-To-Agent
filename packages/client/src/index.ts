@@ -2,7 +2,6 @@
 import { TaskClient, textPart, type TaskSession } from '@blocks-network/sdk';
 import {
   type AgentInfo,
-  type Approval,
   type BridgeEvent,
   type BridgeRequest,
   type BridgeResult,
@@ -12,6 +11,8 @@ import {
   fromBase64Url,
   generateKeyPair,
   openResult,
+  type Progress,
+  RECEIVED,
   type SealedEvent,
   sealRequest,
   toBase64Url,
@@ -46,11 +47,22 @@ export class StoppedError extends Error {
   }
 }
 
+/** The request goes on, but this call no longer waits for it. */
+export class DetachedError extends Error {
+  constructor() {
+    super('Continues in the background.');
+    this.name = 'DetachedError';
+  }
+}
+
 export interface ChatOptions {
   agentId: string;
   text: string;
   conversationId?: string;
+  /** Stops the agent. */
   signal?: AbortSignal;
+  /** Drops the live connection but lets the agent go on. Takes effect once the computer has the message. */
+  detach?: AbortSignal;
   onEvent?: (event: BridgeEvent) => void;
   onSent?: (pending: PendingRequest) => void;
 }
@@ -83,8 +95,17 @@ export class Connection {
     this.expect('unpair', await this.request({ op: 'unpair' }));
   }
 
-  async approvals(requestId: string): Promise<Approval[]> {
-    return this.expect('approvals', await this.request({ op: 'approvals', requestId })).approvals;
+  /**
+   * Checks on several chats at once. Every live chat occupies two connections, and phones allow
+   * only about five to the same server, so chats in the background are checked this way instead.
+   */
+  async progress(requestIds: string[], detail?: string): Promise<Progress[]> {
+    return this.expect('progress', await this.request({ op: 'progress', requestIds, detail })).running;
+  }
+
+  /** Stops a request that this app is no longer connected to. */
+  async cancel(pending: PendingRequest): Promise<void> {
+    await (await this.getClient()).cancelTask(pending.taskId);
   }
 
   async approve(approvalId: string, allow: boolean): Promise<void> {
@@ -134,7 +155,7 @@ export class Connection {
   private async finish(
     session: TaskSession,
     requestId: string,
-    { signal, onEvent }: Pick<ChatOptions, 'signal' | 'onEvent'>,
+    { signal, detach, onEvent }: Pick<ChatOptions, 'signal' | 'detach' | 'onEvent'>,
     detectOffline = false,
   ): Promise<BridgeResult> {
     let stopped = false;
@@ -158,13 +179,22 @@ export class Connection {
           giveUp(new OfflineError());
         }, OFFLINE_AFTER_MS)
       : undefined;
-    const acknowledged = () => clearTimeout(timer);
-    session.onProgress(acknowledged);
+    let isAcknowledged = false;
+    const detachIfReady = () => {
+      if (isAcknowledged && detach?.aborted && !stopped) giveUp(new DetachedError());
+    };
+    detach?.addEventListener('abort', detachIfReady, { once: true });
+    const acknowledged = () => {
+      clearTimeout(timer);
+      isAcknowledged = true;
+      detachIfReady();
+    };
+    // The SDK sends status messages of its own, even before the bridge sees the request.
+    session.onProgress((event) => event.message === RECEIVED && acknowledged());
 
     if (onEvent) {
       const opener = new EventOpener(this.key, requestId);
       session.onStream((ref) => {
-        acknowledged();
         void (async () => {
           try {
             for await (const sealed of ref.open().events<SealedEvent>()) {
@@ -193,7 +223,8 @@ export class Connection {
       if (offline || reason.includes('agent_unavailable')) throw new OfflineError();
       throw new Error(reason || 'The computer could not handle the request.');
     } finally {
-      acknowledged();
+      clearTimeout(timer);
+      detach?.removeEventListener('abort', detachIfReady);
       signal?.removeEventListener('abort', stop);
       session.close();
     }

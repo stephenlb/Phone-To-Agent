@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { AgentCard, AgentInstanceHandle } from '@blocks-network/sdk';
+import { RECEIVED } from '@phone-to-agent/protocol';
 import type { BridgeServer } from './server.ts';
 import type { Config } from './store.ts';
 
@@ -124,12 +125,14 @@ export async function connect(config: Config, server: BridgeServer): Promise<() 
     concurrency: CONCURRENCY,
     expectedInstances: 1,
     handler: async (task, ctx) => {
-      ctx?.reportStatus('received'); // tells the phone that the computer is online
       const text = task.requestParts?.find((part) => part.partId === 'request')?.text ?? '';
       const signal = ctx?.cancelSignal ?? new AbortController().signal;
       const stream = ctx?.hasStream ? await ctx.createStream({ maxLatencyMs: 50 }) : undefined;
       try {
-        const chunks = await server.handle(text, signal, (event) => stream?.write(event));
+        const handling = server.handle(text, signal, (event) => stream?.write(event));
+        // Tells the phone that the computer is online. By now, `progress` knows about the request too.
+        ctx?.reportStatus(RECEIVED);
+        const chunks = await handling;
         return { artifacts: chunks.map((data) => ({ data, mimeType: 'text/plain', outputId: 'result' })) };
       } finally {
         await stream?.end();

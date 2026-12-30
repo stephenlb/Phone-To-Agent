@@ -131,19 +131,34 @@ export interface Approval {
   detail: string;
 }
 
+export interface ToolUse {
+  name: string;
+  detail?: string;
+}
+
+export interface Progress {
+  requestId: string;
+  approvals: Approval[];
+  text?: string;
+  tools?: ToolUse[];
+}
+
 export type BridgeRequest =
   | { op: 'claim'; publicKey: string; deviceName: string }
   | { op: 'info' }
   | { op: 'chat'; agentId: string; text: string; conversationId?: string }
-  /** Lists what a running chat request is waiting for, in case the live event was missed. */
-  | { op: 'approvals'; requestId: string }
+  /** Asks about chat requests without live events. Text and tools are only returned for `detail`. */
+  | { op: 'progress'; requestIds: string[]; detail?: string }
   | { op: 'approve'; approvalId: string; allow: boolean }
   | { op: 'unpair' };
+
+/** Blocks status message that tells the phone the bridge has started on its request. */
+export const RECEIVED = 'received';
 
 /** Live events, sent over the Blocks stream while the agent works. */
 export type BridgeEvent =
   | { type: 'delta'; text: string }
-  | { type: 'tool'; name: string; detail?: string }
+  | ({ type: 'tool' } & ToolUse)
   | { type: 'approval'; approval: Approval }
   | { type: 'approval-done'; id: string };
 
@@ -152,7 +167,8 @@ export type BridgeResult =
   | { ok: true; op: 'claim'; publicKey: string; computerName: string; agents: AgentInfo[] }
   | { ok: true; op: 'info'; computerName: string; agents: AgentInfo[] }
   | { ok: true; op: 'chat'; text: string; conversationId: string }
-  | { ok: true; op: 'approvals'; approvals: Approval[] }
+  /** Requests that are not listed have ended. */
+  | { ok: true; op: 'progress'; running: Progress[] }
   | { ok: true; op: 'approve' }
   | { ok: true; op: 'unpair' }
   | { ok: false; error: string; conversationId?: string };

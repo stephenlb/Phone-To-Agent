@@ -11,6 +11,7 @@ import {
   generateKeyPair,
   openRequest,
   parseEnvelope,
+  type Progress,
   randomId,
   type SealedEvent,
   sealResult,
@@ -24,7 +25,6 @@ const APPROVAL_TIMEOUT_MS = 30 * 60_000;
 
 interface OpenApproval {
   deviceId: string;
-  requestId: string;
   approval: Approval;
   answer: (allow: boolean) => void;
 }
@@ -33,6 +33,8 @@ export class BridgeServer {
   private readonly store: Store;
   private readonly busy = new Set<string>();
   private readonly approvals = new Map<string, OpenApproval>();
+  /** Chat requests in progress, by request id. */
+  private readonly running = new Map<string, { deviceId: string; progress: Required<Progress> }>();
 
   constructor(store: Store) {
     this.store = store;
@@ -94,10 +96,13 @@ export class BridgeServer {
         return { ok: true, op: 'unpair' };
       case 'chat':
         return this.chat(config, device, requestId, request, signal, events);
-      case 'approvals': {
-        const open = [...this.approvals.values()];
-        const own = open.filter((item) => item.deviceId === device.id && item.requestId === request.requestId);
-        return { ok: true, op: 'approvals', approvals: own.map((item) => item.approval) };
+      case 'progress': {
+        const running = request.requestIds.flatMap((id): Progress[] => {
+          const item = this.running.get(id);
+          if (item?.deviceId !== device.id) return [];
+          return [id === request.detail ? item.progress : { requestId: id, approvals: item.progress.approvals }];
+        });
+        return { ok: true, op: 'progress', running };
       }
       case 'approve': {
         const open = this.approvals.get(request.approvalId);
@@ -130,6 +135,15 @@ export class BridgeServer {
     if (this.busy.has(conversationId)) throw new Error('The agent is still working on your previous message.');
 
     this.busy.add(conversationId);
+    const progress: Required<Progress> = { requestId, approvals: [], text: '', tools: [] };
+    this.running.set(requestId, { deviceId: device.id, progress });
+    const emit = (event: BridgeEvent) => {
+      if (event.type === 'delta') progress.text += event.text;
+      else if (event.type === 'tool') progress.tools.push({ name: event.name, detail: event.detail });
+      else if (event.type === 'approval') progress.approvals.push(event.approval);
+      else progress.approvals = progress.approvals.filter((approval) => approval.id !== event.id);
+      events.push(event);
+    };
     const save = (session?: string) =>
       this.store.writeConversation(conversationId, { deviceId: device.id, agentId: agent.id, session });
     if (!existing) save();
@@ -138,10 +152,10 @@ export class BridgeServer {
         text: request.text,
         session: existing?.session,
         signal,
-        onEvent: (event) => events.push(event),
+        onEvent: emit,
         onSession: save,
         askApproval: (tool, detail, approvalSignal) =>
-          this.askApproval(device.id, requestId, { id: randomId(), tool, detail }, approvalSignal, events),
+          this.askApproval(device.id, { id: randomId(), tool, detail }, approvalSignal, emit),
       });
       return { ok: true, op: 'chat', text, conversationId };
     } catch (error) {
@@ -150,16 +164,16 @@ export class BridgeServer {
       return { ok: false, error: error instanceof Error ? error.message : String(error), conversationId };
     } finally {
       this.busy.delete(conversationId);
+      this.running.delete(requestId);
     }
   }
 
   /** Resolves with the user's answer, or false if there is none in time. Rejects if `signal` aborts. */
   private askApproval(
     deviceId: string,
-    requestId: string,
     approval: Approval,
     signal: AbortSignal,
-    events: EventBuffer,
+    emit: (event: BridgeEvent) => void,
   ): Promise<boolean> {
     return new Promise((resolve, reject) => {
       signal.throwIfAborted();
@@ -167,7 +181,7 @@ export class BridgeServer {
         clearTimeout(timer);
         signal.removeEventListener('abort', abort);
         this.approvals.delete(approval.id);
-        events.push({ type: 'approval-done', id: approval.id });
+        emit({ type: 'approval-done', id: approval.id });
       };
       const answer = (allow: boolean) => {
         close();
@@ -179,8 +193,8 @@ export class BridgeServer {
       };
       const timer = setTimeout(() => answer(false), APPROVAL_TIMEOUT_MS);
       signal.addEventListener('abort', abort, { once: true });
-      this.approvals.set(approval.id, { deviceId, requestId, approval, answer });
-      events.push({ type: 'approval', approval });
+      this.approvals.set(approval.id, { deviceId, approval, answer });
+      emit({ type: 'approval', approval });
     });
   }
 }
