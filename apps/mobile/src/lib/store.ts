@@ -7,6 +7,7 @@ import {
   DetachedError,
   pairWithCode,
   type PendingRequest,
+  setBlocksUrl,
 } from '@phone-to-agent/client';
 import {
   type AgentInfo,
@@ -21,7 +22,7 @@ import {
   toBase64Url,
 } from '@phone-to-agent/protocol';
 import { useSyncExternalStore } from 'react';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { showError } from './dialogs';
 import { deleteSecret, getSecret, setSecret } from './secrets';
 
@@ -62,6 +63,9 @@ interface State {
   /** By computer id. Missing while unknown. */
   online: Record<string, boolean>;
 }
+
+// Development only. The dev server forwards to Blocks; see metro.config.js.
+if (Platform.OS === 'web') setBlocksUrl(window.location.origin);
 
 let state: State = { ready: false, computers: [], chats: {}, online: {} };
 const listeners = new Set<() => void>();

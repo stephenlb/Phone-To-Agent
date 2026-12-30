@@ -19,6 +19,10 @@ npm install
 npm run mobile      # scan the code with your phone
 ```
 
+Install [Expo Go](https://expo.dev/go) on the phone first, and use the same Wi-Fi as the computer.
+To try the app in a browser on your computer instead, press `w`. That is for development only: a browser does not
+protect the keys as a phone does.
+
 For a standalone app, use [Expo Build](https://docs.expo.dev/build/introduction/), and change the app ids in
 `apps/mobile/app.json` first.
 

@@ -73,6 +73,13 @@ export type ChatResult = Success<'chat'> | Failure;
 
 const OFFLINE_AFTER_MS = 40_000;
 
+let baseUrl: string | undefined;
+
+/** Reaches the Blocks API through another address. Web pages need this, because Blocks does not allow them. */
+export function setBlocksUrl(url: string): void {
+  baseUrl = url;
+}
+
 export class Connection {
   private readonly credentials: Credentials;
   private readonly key: Uint8Array;
@@ -132,7 +139,7 @@ export class Connection {
   }
 
   private getClient(): Promise<TaskClient> {
-    this.client ??= TaskClient.create({ billingMode: 'free', apiKey: this.credentials.apiKey }).catch((error) => {
+    this.client ??= TaskClient.create({ billingMode: 'free', apiKey: this.credentials.apiKey, ...(baseUrl && { baseUrl }) }).catch((error) => {
       this.client = undefined; // let the next request try again
       throw error;
     });
