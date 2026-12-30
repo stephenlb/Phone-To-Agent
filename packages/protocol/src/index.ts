@@ -143,10 +143,33 @@ export interface Progress {
   tools?: ToolUse[];
 }
 
+/** `working` and `open`: a program on the computer, usually a terminal, has the session open. */
+export type SessionState = 'working' | 'open' | 'closed';
+
+/** An agent session that was started on the computer. */
+export interface SessionInfo {
+  id: string;
+  agentId: string;
+  title: string;
+  folder: string;
+  state: SessionState;
+  updatedAt: number;
+}
+
+export interface HistoryItem {
+  role: 'user' | 'agent';
+  text: string;
+  tools: ToolUse[];
+}
+
 export type BridgeRequest =
   | { op: 'claim'; publicKey: string; deviceName: string }
   | { op: 'info' }
-  | { op: 'chat'; agentId: string; text: string; conversationId?: string }
+  /** `sessionId` continues a session from `sessions`. If it is open on the computer, in a copy. */
+  | { op: 'chat'; agentId: string; text: string; conversationId?: string; sessionId?: string }
+  | { op: 'sessions' }
+  /** Messages are left out if nothing changed since `known`, an earlier `updatedAt`. */
+  | { op: 'history'; agentId: string; sessionId: string; known?: number }
   /** Asks about chat requests without live events. Text and tools are only returned for `detail`. */
   | { op: 'progress'; requestIds: string[]; detail?: string }
   | { op: 'approve'; approvalId: string; allow: boolean }
@@ -167,6 +190,8 @@ export type BridgeResult =
   | { ok: true; op: 'claim'; publicKey: string; computerName: string; agents: AgentInfo[] }
   | { ok: true; op: 'info'; computerName: string; agents: AgentInfo[] }
   | { ok: true; op: 'chat'; text: string; conversationId: string }
+  | { ok: true; op: 'sessions'; sessions: SessionInfo[] }
+  | { ok: true; op: 'history'; state: SessionState; updatedAt: number; messages?: HistoryItem[] }
   /** Requests that are not listed have ended. */
   | { ok: true; op: 'progress'; running: Progress[] }
   | { ok: true; op: 'approve' }

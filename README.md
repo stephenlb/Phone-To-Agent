@@ -51,6 +51,14 @@ phone-to-agent add claude --id website --cwd ~/code/website
 When Claude needs permission, the app shows exactly what it wants to do, with **Allow** and **Deny**.
 Other agents follow the settings on the computer. See [permissions](docs/AGENTS.md#permissions).
 
+## Continue a session from your computer
+
+Tap **Sessions on this computer** to see the Claude and Codex sessions that are open there, and recent ones.
+
+- **Open in a terminal:** you see it live. If you send a message, it continues in a copy, and the terminal keeps the
+  original. Neither agent lets another program type into a session that is open.
+- **Closed:** it continues where it stopped. Use `claude --resume` or `codex resume` to pick it up on the computer again.
+
 ## Commands
 
 | Command | |

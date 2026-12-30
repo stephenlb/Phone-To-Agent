@@ -42,9 +42,15 @@ export default function ChatScreen() {
       <Stack.Screen options={{ title: chat.agentName }} />
       {chat.messages.length === 0 ? (
         <View style={styles.screen}>
-          <Text style={[styles.hint, { color: theme.muted }]}>
-            {chat.agentName} on {computer?.name}. Messages are end-to-end encrypted.
-          </Text>
+          {chat.session?.error ? (
+            <Text accessibilityRole="alert" style={[styles.hint, { color: theme.danger }]}>{chat.session.error}</Text>
+          ) : chat.session ? (
+            <ActivityIndicator accessibilityLabel="Loading" color={theme.muted} style={styles.loading} />
+          ) : (
+            <Text style={[styles.hint, { color: theme.muted }]}>
+              {chat.agentName} on {computer?.name}. Messages are end-to-end encrypted.
+            </Text>
+          )}
         </View>
       ) : (
         <FlatList
@@ -56,6 +62,16 @@ export default function ChatScreen() {
           keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
         />
+      )}
+      {chat.session?.isFollowing && (
+        <View accessibilityLiveRegion="polite" style={[styles.session, { borderColor: theme.border }]}>
+          {chat.session.state === 'working' && <ActivityIndicator size="small" color={theme.accent} />}
+          <Text style={[styles.sessionText, { color: theme.muted }]}>
+            {chat.session.state === 'closed'
+              ? 'Started on your computer. Send a message to continue it.'
+              : `${chat.session.state === 'working' ? 'Working' : 'Open'} on your computer, and shown live here. If you send a message, it continues in a copy, and the original stays as it is.`}
+          </Text>
+        </View>
       )}
       <View style={[styles.composer, { borderColor: theme.border, paddingBottom: insets.bottom + 8 }]}>
         <TextInput
@@ -116,6 +132,9 @@ const styles = StyleSheet.create({
   questionText: { fontSize: 16, lineHeight: 22 },
   answer: { gap: 8 },
   tool: { fontSize: 13, borderLeftWidth: 2, paddingLeft: 8 },
+  loading: { padding: 24 },
+  session: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingVertical: 10, borderTopWidth: StyleSheet.hairlineWidth },
+  sessionText: { flex: 1, fontSize: 13, lineHeight: 18 },
   spinner: { alignSelf: 'flex-start' },
   composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, paddingHorizontal: 12, paddingTop: 8, borderTopWidth: StyleSheet.hairlineWidth },
   input: { flex: 1, minHeight: 44, maxHeight: 140, borderRadius: 22, paddingHorizontal: 16, paddingTop: 11, paddingBottom: 11, fontSize: 16 },

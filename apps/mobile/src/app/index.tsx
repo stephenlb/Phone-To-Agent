@@ -1,11 +1,12 @@
 import { router, Stack } from 'expo-router';
-import { type ReactNode, useState } from 'react';
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useState } from 'react';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AgentIcon } from '../components/agent-icon';
 import { Button } from '../components/button';
+import { Row } from '../components/row';
 import { confirm, showError } from '../lib/dialogs';
-import { type Activity, type Chat, chatActivity, createChat, deleteChat, refreshComputer, removeComputer, useStore } from '../lib/store';
+import { type Chat, chatActivity, createChat, deleteChat, refreshComputer, removeComputer, useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
 
 export default function Home() {
@@ -96,6 +97,15 @@ export default function Home() {
               />
             );
           })}
+          {computer.agents.some(({ type }) => type === 'claude' || type === 'codex') && (
+            <Pressable
+              accessibilityRole="button"
+              style={styles.sessions}
+              onPress={() => router.push({ pathname: '/sessions/[id]', params: { id: computer.id } })}
+            >
+              <Text style={[styles.sessionsText, { color: theme.accent }]}>Sessions on this computer</Text>
+            </Pressable>
+          )}
         </View>
       ))}
       {recent.length > 0 && (
@@ -108,7 +118,7 @@ export default function Home() {
               <Row
                 key={chat.id}
                 icon={<AgentIcon type={type} name={chat.agentName} />}
-                title={chat.messages[0]!.text}
+                title={chat.session?.title ?? chat.messages[0]!.text}
                 idleText={chat.agentName}
                 activity={chatActivity(chat)}
                 onPress={() => router.push({ pathname: '/chat/[id]', params: { id: chat.id } })}
@@ -133,40 +143,6 @@ function OnlineStatus({ online }: { online: boolean | undefined }) {
   );
 }
 
-interface RowProps {
-  icon: ReactNode;
-  title: string;
-  /** Shown while nothing is going on. */
-  idleText: string;
-  activity: Activity;
-  /** Number of active chats. */
-  count?: number;
-  onPress: () => void;
-  onLongPress?: () => void;
-}
-
-function Row({ icon, title, idleText, activity, count = 1, onPress, onLongPress }: RowProps) {
-  const theme = useTheme();
-  const inChats = count > 1 ? ` in ${count} chats` : '';
-  const subtitle = { idle: idleText, working: `Working${inChats}…`, permission: 'Needs your permission' }[activity];
-  return (
-    <Pressable
-      accessibilityRole="button"
-      onPress={onPress}
-      onLongPress={onLongPress}
-      style={({ pressed }) => [styles.row, { backgroundColor: theme.card, opacity: pressed ? 0.7 : 1 }]}
-    >
-      {icon}
-      <View style={styles.rowText}>
-        <Text numberOfLines={1} style={[styles.rowTitle, { color: theme.text }]}>{title}</Text>
-        <Text numberOfLines={1} style={{ color: activity === 'permission' ? theme.attention : theme.muted }}>{subtitle}</Text>
-      </View>
-      {activity === 'working' && <ActivityIndicator size="small" color={theme.accent} />}
-      {activity === 'permission' && <View aria-hidden style={[styles.badge, { backgroundColor: theme.attention }]} />}
-    </Pressable>
-  );
-}
-
 const styles = StyleSheet.create({
   empty: { flex: 1, justifyContent: 'center', padding: 32, gap: 16 },
   emptyTitle: { fontSize: 24, fontWeight: '700', textAlign: 'center' },
@@ -179,9 +155,7 @@ const styles = StyleSheet.create({
   computerName: { flexShrink: 1 },
   dot: { width: 8, height: 8, borderRadius: 4, marginLeft: 4 },
   status: { fontSize: 13 },
-  row: { flexDirection: 'row', alignItems: 'center', borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, gap: 12 },
-  rowText: { flex: 1, gap: 2 },
-  badge: { width: 12, height: 12, borderRadius: 6 },
-  rowTitle: { fontSize: 17, fontWeight: '500' },
+  sessions: { minHeight: 44, justifyContent: 'center', alignItems: 'center' },
+  sessionsText: { fontSize: 16, fontWeight: '500' },
   add: { fontSize: 24, paddingHorizontal: 8 },
 });

@@ -13,7 +13,9 @@ if (input === 'env') {
   writeFileSync(input.slice(5), String(process.pid));
   setInterval(() => {}, 1000);
 } else if (kind === 'exec') {
-  const session = rest.includes('resume') ? rest[rest.indexOf('resume') + 1] : 'codex-session';
+  const mode = rest.find((arg) => arg === 'resume' || arg === 'fork');
+  const resumed = mode ? rest[rest.indexOf(mode) + 1] : 'codex-session';
+  const session = mode === 'fork' ? `copy-of-${resumed}` : resumed;
   out({ type: 'thread.started', thread_id: session });
   out({ type: 'item.completed', item: { type: 'error', message: 'just a warning' } });
   out({ type: 'item.started', item: { type: 'command_execution', command: 'ls' } });

@@ -29,6 +29,7 @@ export default function Layout() {
       >
         <Stack.Screen name="index" options={{ title: 'Agents' }} />
         <Stack.Screen name="pair" options={{ title: 'Pair a computer', presentation: 'modal' }} />
+        <Stack.Screen name="sessions/[id]" options={{ title: 'Sessions' }} />
         <Stack.Screen name="chat/[id]" options={{ title: '' }} />
       </Stack>
     </>

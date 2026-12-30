@@ -13,6 +13,7 @@ import {
   RECEIVED,
   ReplyOpener,
   type SealedEvent,
+  type SessionInfo,
   sealRequest,
   toBase64Url,
 } from '@phone-to-agent/protocol';
@@ -60,6 +61,8 @@ export interface ChatOptions {
   agentId: string;
   text: string;
   conversationId?: string;
+  /** Continues a session that was started on the computer. */
+  sessionId?: string;
   /** Stops the agent. */
   signal?: AbortSignal;
   /** Drops the live connection but lets the agent go on. Takes effect once the computer has the message. */
@@ -110,6 +113,16 @@ export class Connection {
     this.expect('unpair', await this.request({ op: 'unpair' }));
   }
 
+  /** Sessions that were started on the computer. */
+  async sessions(): Promise<SessionInfo[]> {
+    return this.expect('sessions', await this.request({ op: 'sessions' })).sessions;
+  }
+
+  /** The latest messages of such a session, unless nothing changed since `known`. */
+  async history(agentId: string, sessionId: string, known?: number): Promise<Success<'history'>> {
+    return this.expect('history', await this.request({ op: 'history', agentId, sessionId, known }));
+  }
+
   /**
    * Checks on several chats at once. Every live chat occupies two connections, and phones allow
    * only about five to the same server, so chats in the background are checked this way instead.
@@ -128,8 +141,8 @@ export class Connection {
   }
 
   async chat(options: ChatOptions): Promise<ChatResult> {
-    const { agentId, text, conversationId } = options;
-    const result = await this.request({ op: 'chat', agentId, text, conversationId }, options);
+    const { agentId, text, conversationId, sessionId } = options;
+    const result = await this.request({ op: 'chat', agentId, text, conversationId, sessionId }, options);
     return result.ok ? this.expect('chat', result) : result;
   }
 

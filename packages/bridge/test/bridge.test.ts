@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -211,6 +212,14 @@ test('codex', async () => {
   await assert.rejects(runAdapter({ type: 'codex' }, 'fail'), /model not found/);
 });
 
+test('codex: a copy of a session', async () => {
+  const reply = await adapters.codex({ id: 'x', name: 'X', type: 'codex', cwd: root, command: fake }, {
+    text: 'hi', session: 'abc', fork: true, signal: never, onEvent: () => {}, onSession: (id) => assert.equal(id, 'copy-of-abc'),
+    askApproval: async () => false,
+  });
+  assert.match(reply, /via copy-of-abc$/);
+});
+
 test('opencode', async () => {
   const first = await runAdapter({ type: 'opencode' }, 'hi');
   assert.deepEqual([first.reply, first.session, first.tools], ['hi via ses_1', 'ses_1', ['read: a.txt']]);
@@ -291,4 +300,105 @@ test('approval details show edits, hidden characters, and cut text', () => {
   assert.equal(describeApproval('Bash', { command: 'ls \u202e; rm' }), 'ls \\u202e; rm');
   assert.match(describeApproval('Bash', { command: 'x'.repeat(20_005) }), /^WARNING: too long to show. 5 characters/);
   assert.equal(describeApproval('mcp__x', { a: 1 }), '{\n  "a": 1\n}');
+});
+
+test('sessions from this computer: found, readable, and continued without disturbing open ones', async () => {
+  const claudeHome = mkdtempSync(join(root, 'claude-'));
+  const codexHome = mkdtempSync(join(root, 'codex-'));
+  const folder = join(root, 'website');
+  for (const dir of [folder, join(claudeHome, 'projects', 'p'), join(codexHome, 'sessions', '2026')]) mkdirSync(dir, { recursive: true });
+  const [open, closed, empty, codex] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  const lines = (records: unknown[]) => records.map((record) => JSON.stringify(record)).join('\n');
+  const user = (content: unknown, more = {}) => ({ type: 'user', cwd: folder, message: { content }, ...more });
+  const agent = (...content: unknown[]) => ({ type: 'assistant', cwd: folder, message: { content } });
+  const transcript = [
+    { type: 'mode' },
+    user('Summary of earlier work', { isCompactSummary: true }),
+    user('<task-notification>done</task-notification>'),
+    user('Fix it<system-reminder>hidden</system-reminder>'),
+    agent({ type: 'thinking', thinking: 'secret thought' }, { type: 'text', text: 'On it.' }),
+    agent({ type: 'tool_use', name: 'Bash', input: { command: 'ls' } }),
+    user([{ type: 'tool_result', content: 'file' }]),
+    { ...agent({ type: 'text', text: 'from a subagent' }), isSidechain: true },
+    agent({ type: 'text', text: 'Fixed.' }),
+    user([{ type: 'text', text: 'Thanks' }]),
+    { type: 'ai-title', aiTitle: 'Fix the site' },
+  ];
+  const claudeFile = (id: string) => join(claudeHome, 'projects', 'p', `${id}.jsonl`);
+  for (const id of [open, closed]) writeFileSync(claudeFile(id), `${lines(transcript)}\n{"cut off`);
+  writeFileSync(claudeFile(empty), lines([{ type: 'mode' }]));
+  writeFileSync(join(codexHome, 'sessions', '2026', `rollout-2026-01-01T00-00-00-${codex}.jsonl`), lines([
+    { type: 'session_meta', payload: { cwd: folder } },
+    { type: 'response_item', payload: { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'rules' }] } },
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<environment_context>x</environment_context>' }] } },
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Hello Codex' }] } },
+    { type: 'response_item', payload: { type: 'function_call', name: 'shell', arguments: '{"command":"pwd"}' } },
+    { type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Hi.' }] } },
+  ]));
+  const env = { CLAUDE_CONFIG_DIR: claudeHome, CODEX_HOME: codexHome, FAKE_CLAUDE_RUNNING: JSON.stringify([{ sessionId: open, status: 'busy' }]) };
+  Object.assign(process.env, env);
+  try {
+    const base = { name: 'X', cwd: root };
+    const { store, call } = setup([
+      { ...base, id: 'home', type: 'claude', command: fakeClaude },
+      { ...base, id: 'site', type: 'claude', command: fakeClaude, cwd: folder },
+      { ...base, id: 'codex', type: 'codex', command: fake },
+      { ...base, id: 'echo', type: 'custom', command: fake },
+    ]);
+    const list = async () => {
+      const { result } = await call({ op: 'sessions' });
+      assert.ok(result.ok && result.op === 'sessions');
+      return result.sessions.map(({ id, agentId, title, state }) => ({ id, agentId, title, state }));
+    };
+    const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id);
+    const isOpen = { id: open, agentId: 'site', title: 'Fix the site', state: 'working' };
+    const first = await list();
+    assert.deepEqual(first[0], isOpen);
+    assert.deepEqual(first.toSorted(byId), [
+      isOpen,
+      { id: closed, agentId: 'site', title: 'Fix the site', state: 'closed' },
+      { id: codex, agentId: 'codex', title: 'Hello Codex', state: 'closed' },
+    ].toSorted(byId));
+
+    const history = async (agentId: string, sessionId: string, known?: number) => {
+      const { result } = await call({ op: 'history', agentId, sessionId, known });
+      assert.ok(result.ok && result.op === 'history', JSON.stringify(result));
+      return result;
+    };
+    const shown = await history('site', open);
+    assert.deepEqual(shown.messages, [
+      { role: 'user', text: 'Fix it', tools: [] },
+      { role: 'agent', text: 'On it.\n\nFixed.', tools: [{ name: 'Bash', detail: 'ls' }] },
+      { role: 'user', text: 'Thanks', tools: [] },
+    ]);
+    assert.equal((await history('site', open, shown.updatedAt)).messages, undefined);
+    assert.deepEqual((await history('codex', codex)).messages, [
+      { role: 'user', text: 'Hello Codex', tools: [] },
+      { role: 'agent', text: 'Hi.', tools: [{ name: 'shell', detail: 'pwd' }] },
+    ]);
+
+    const chat = async (agentId: string, more: { sessionId?: string; conversationId?: string }) =>
+      (await call({ op: 'chat', agentId, text: 'where', ...more })).result as Chat;
+    // Closed: goes on in the same session and folder, and is then a chat of this phone.
+    const same = await chat('site', { sessionId: closed });
+    assert.match(same.text, new RegExp(`via ${closed} in ${folder}$`));
+    assert.deepEqual((await list()).map(({ id }) => id).includes(closed), false);
+    // Open: goes on in a copy, and stays in that copy.
+    const copy = await chat('home', { sessionId: open });
+    assert.match(copy.text, new RegExp(`via copy-of-${open} in ${folder}$`));
+    assert.equal(store.readConversation(copy.conversationId)?.session, `copy-of-${open}`);
+    assert.match((await chat('codex', { sessionId: codex })).text, new RegExp(`via ${codex}$`));
+    // Opened on the computer after the phone continued it: a copy again.
+    process.env.FAKE_CLAUDE_RUNNING = JSON.stringify([{ sessionId: closed, status: 'idle' }]);
+    assert.match((await chat('site', { conversationId: same.conversationId })).text, new RegExp(`via copy-of-${closed} in`));
+
+    // Only known sessions, no paths, and no made-up conversation after a failure.
+    for (const [agentId, sessionId] of [['site', randomUUID()], ['site', `../p/${closed}`], ['codex', closed], ['echo', closed]] as const) {
+      const failed = (await call({ op: 'chat', agentId, text: 'x', sessionId })).result;
+      assert.ok(!failed.ok && /no longer exists/.test(failed.error) && !failed.conversationId);
+      assert.equal((await call({ op: 'history', agentId, sessionId })).result.ok, false);
+    }
+  } finally {
+    for (const name of Object.keys(env)) delete process.env[name];
+  }
 });

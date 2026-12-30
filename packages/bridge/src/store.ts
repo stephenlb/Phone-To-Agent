@@ -28,6 +28,8 @@ export interface Conversation {
   agentId: string;
   /** The agent's own session id, known once the agent has started. */
   session?: string;
+  /** Only for sessions that were started on this computer: the folder they belong to. */
+  cwd?: string;
 }
 
 export class Store {
@@ -79,6 +81,13 @@ export class Store {
   readConversation(id: string): Conversation | undefined {
     this.conversations ??= this.read('conversations.json') ?? {};
     return Object.hasOwn(this.conversations, id) ? this.conversations[id] : undefined;
+  }
+
+  /** The agent sessions behind a phone's chats. */
+  sessionsOf(deviceId: string): Set<string> {
+    this.conversations ??= this.read('conversations.json') ?? {};
+    const own = Object.values(this.conversations).filter((conversation) => conversation.deviceId === deviceId);
+    return new Set(own.flatMap(({ session }) => session ?? []));
   }
 
   writeConversation(id: string, conversation: Conversation): void {

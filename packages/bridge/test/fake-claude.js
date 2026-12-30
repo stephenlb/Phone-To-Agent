@@ -2,13 +2,18 @@
 // Stands in for the Claude CLI: same flags, records, and permission protocol.
 import { createInterface } from 'node:readline';
 const args = process.argv.slice(2);
+if (args.join(' ') === 'agents --json') {
+  console.log(process.env.FAKE_CLAUDE_RUNNING ?? '[]');
+  process.exit(0);
+}
 const required = '-p --output-format stream-json --input-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio';
 if (!args.join(' ').startsWith(required)) {
   console.error(`bad flags: ${args.join(' ')}`);
   process.exit(9);
 }
 const out = (value) => console.log(JSON.stringify(value));
-const session = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : 'claude-session';
+const resumed = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : 'claude-session';
+const session = args.includes('--fork-session') ? `copy-of-${resumed}` : resumed;
 const lines = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 const read = async () => JSON.parse((await lines.next()).value);
 const event = (e, parent = null) => out({ type: 'stream_event', event: e, session_id: session, parent_tool_use_id: parent });
@@ -49,7 +54,7 @@ if (args.includes('--fail')) {
     say('SUBAGENT', 'toolu_1');
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'ls' } }] }, parent_tool_use_id: null });
     newBlock();
-    say(`${text} via ${session}`);
+    say(`${text} via ${session}${text === 'where' ? ` in ${process.cwd()}` : ''}`);
     denials.push({ tool_name: 'Write', tool_use_id: 'other' });
   }
   out({ type: 'result', subtype: 'success', is_error: false, result: 'ignored', session_id: session, permission_denials: denials });

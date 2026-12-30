@@ -16,9 +16,10 @@ import {
   type SealedEvent,
   toBase64Url,
 } from '@phone-to-agent/protocol';
-import { adapters } from './agents/index.ts';
+import { adapters, type AgentConfig } from './agents/index.ts';
+import { findSession, listSessions, readHistory } from './agents/sessions.ts';
 import { OneTimeKeys } from './one-time-keys.ts';
-import type { Config, Device, Store } from './store.ts';
+import type { Config, Conversation, Device, Store } from './store.ts';
 
 /** Handed out with `info`. Allows this many messages before the first reply. */
 const NEW_KEYS = 10;
@@ -114,6 +115,15 @@ export class BridgeServer {
         return { ok: true, op: 'unpair' };
       case 'chat':
         return this.chat(config, device, requestId, request, signal, events);
+      case 'sessions':
+        return { ok: true, op: 'sessions', sessions: await listSessions(config.agents, this.store.sessionsOf(device.id)) };
+      case 'history': {
+        const agent = findAgent(config, request.agentId);
+        const session = await findSession(agent, request.sessionId);
+        const { state, updatedAt } = session;
+        const messages = updatedAt === request.known ? undefined : readHistory(agent, session);
+        return { ok: true, op: 'history', state, updatedAt, messages };
+      }
       case 'progress': {
         const running = request.requestIds.flatMap((id): Progress[] => {
           const item = this.running.get(id);
@@ -141,8 +151,7 @@ export class BridgeServer {
     signal: AbortSignal,
     events: EventBuffer,
   ): Promise<BridgeResult> {
-    const agent = config.agents.find((candidate) => candidate.id === request.agentId);
-    if (!agent) throw new Error('This agent is no longer set up on the computer.');
+    const agent = findAgent(config, request.agentId);
     if (typeof request.text !== 'string' || !request.text.trim()) throw new Error('The message is empty.');
 
     const conversationId = request.conversationId ?? randomId();
@@ -162,13 +171,23 @@ export class BridgeServer {
       else progress.approvals = progress.approvals.filter((approval) => approval.id !== event.id);
       events.push(event);
     };
+    const conversation: Conversation = existing ?? { deviceId: device.id, agentId: agent.id };
     const save = (session?: string) =>
-      this.store.writeConversation(conversationId, { deviceId: device.id, agentId: agent.id, session });
-    if (!existing) save();
+      this.store.writeConversation(conversationId, Object.assign(conversation, { session }));
     try {
-      const text = await adapters[agent.type](agent, {
+      let fork = false;
+      const attached = existing?.cwd ? existing.session : existing ? undefined : request.sessionId;
+      if (attached) {
+        const session = await findSession(agent, attached);
+        // Two programs must not write to one session.
+        fork = session.state !== 'closed';
+        conversation.cwd = session.cwd;
+      }
+      if (!existing) save(attached);
+      const text = await adapters[agent.type]({ ...agent, cwd: conversation.cwd ?? agent.cwd }, {
         text: request.text,
-        session: existing?.session,
+        session: conversation.session,
+        fork,
         signal,
         onEvent: emit,
         onSession: save,
@@ -178,8 +197,9 @@ export class BridgeServer {
       return { ok: true, op: 'chat', text, conversationId };
     } catch (error) {
       if (signal.aborted) throw error;
-      // Include the id so the phone can carry on in the same conversation.
-      return { ok: false, error: error instanceof Error ? error.message : String(error), conversationId };
+      // Include the id so the phone can carry on in the same conversation, if it got that far.
+      const saved = this.store.readConversation(conversationId) ? conversationId : undefined;
+      return { ok: false, error: error instanceof Error ? error.message : String(error), conversationId: saved };
     } finally {
       this.busy.delete(conversationId);
       this.running.delete(requestId);
@@ -215,6 +235,12 @@ export class BridgeServer {
       emit({ type: 'approval', approval });
     });
   }
+}
+
+function findAgent(config: Config, id: string): AgentConfig {
+  const agent = config.agents.find((candidate) => candidate.id === id);
+  if (!agent) throw new Error('This agent is no longer set up on the computer.');
+  return agent;
 }
 
 function agentInfo(config: Config): AgentInfo[] {

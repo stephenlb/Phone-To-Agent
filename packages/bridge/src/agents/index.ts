@@ -27,6 +27,8 @@ export interface Turn {
   text: string;
   /** The agent's session id from an earlier turn. Undefined for a new conversation. */
   session?: string;
+  /** Continue in a copy of the session, because another program has it open. */
+  fork?: boolean;
   signal: AbortSignal;
   onEvent: (event: BridgeEvent) => void;
   /** Called as soon as the agent's session id is known. */
@@ -71,7 +73,7 @@ class Reply {
 }
 
 /** Picks the most telling field of a tool call, e.g. the command or file path. */
-function describeInput(input: unknown): string | undefined {
+export function describeInput(input: unknown): string | undefined {
   if (typeof input === 'string') return input.slice(0, 300) || undefined;
   if (typeof input !== 'object' || input === null) return undefined;
   const fields = input as Record<string, unknown>;
@@ -113,6 +115,7 @@ const claude: Adapter = (agent, turn) => {
   const args = ['-p', '--output-format', 'stream-json', '--input-format', 'stream-json', '--verbose'];
   args.push('--include-partial-messages', '--permission-prompt-tool', 'stdio', ...(agent.args ?? []));
   if (turn.session) args.push('--resume', turn.session);
+  if (turn.fork) args.push('--fork-session');
 
   let input: AgentInput;
   const send = (value: unknown) => input.write(`${JSON.stringify(value)}\n`);
@@ -183,7 +186,7 @@ const claude: Adapter = (agent, turn) => {
 const codex: Adapter = (agent, turn) => {
   const reply = new Reply(turn);
   const args = ['exec', '--json', '--skip-git-repo-check', ...(agent.args ?? [])];
-  if (turn.session) args.push('resume', turn.session);
+  if (turn.session) args.push(turn.fork ? 'fork' : 'resume', turn.session);
   args.push('-');
   return runJsonAgent(agent, turn, reply, args, (record) => {
     const item = record.item;

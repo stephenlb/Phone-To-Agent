@@ -13,6 +13,8 @@ import {
   type AgentInfo,
   type Approval,
   type BridgeEvent,
+  type SessionInfo,
+  type SessionState,
   type ToolUse,
   fromBase64Url,
   openLocal,
@@ -46,12 +48,23 @@ export interface Message {
   approvals?: Approval[];
 }
 
+export interface AttachedSession {
+  id: string;
+  title: string;
+  state: SessionState;
+  /** Until the first message from the phone, the chat shows what happens on the computer. */
+  isFollowing: boolean;
+  error?: string;
+}
+
 export interface Chat {
   id: string;
   computerId: string;
   agentId: string;
   agentName: string;
   conversationId?: string;
+  /** Set if the chat continues a session that was started on the computer. */
+  session?: AttachedSession;
   updatedAt: number;
   messages: Message[];
 }
@@ -124,6 +137,7 @@ export function initStore(): Promise<void> {
     failUnsentMessages();
     const resume = () => {
       checkProgress();
+      if (openChatId) void followSession(openChatId);
       // Failures show up as "Offline" in the list.
       for (const { id } of state.computers) refreshComputer(id).catch(() => {});
     };
@@ -219,6 +233,58 @@ export function createChat(computerId: string, agent: AgentInfo): string {
   return id; // saved with its first message
 }
 
+export async function listSessions(computerId: string): Promise<SessionInfo[]> {
+  return (await connectionTo(computerId)).sessions();
+}
+
+/** Returns the chat for a session, and creates it if needed. */
+export function openSession(computerId: string, agent: AgentInfo, { id, title, state: sessionState }: SessionInfo): string {
+  const existing = Object.values(state.chats).find(
+    (chat) => chat.computerId === computerId && chat.session?.id === id && chat.session.isFollowing,
+  );
+  if (existing) return existing.id;
+  const chatId = createChat(computerId, agent);
+  updateChat(chatId, () => ({ session: { id, title, state: sessionState, isFollowing: true } }));
+  return chatId;
+}
+
+const FOLLOW_MS = 4000;
+const following = new Set<string>();
+
+/** Shows what happens in a session on the computer, while its chat is on screen. */
+async function followSession(chatId: string): Promise<void> {
+  if (following.has(chatId)) return;
+  following.add(chatId);
+  const current = () => {
+    const chat = state.chats[chatId];
+    const isShown = openChatId === chatId && AppState.currentState !== 'background';
+    return isShown && chat?.session?.isFollowing ? { chat, session: chat.session } : undefined;
+  };
+  let known: number | undefined;
+  for (let shown = current(); shown; shown = current()) {
+    let update: Partial<Chat>;
+    let session: Partial<AttachedSession>;
+    try {
+      const { chat } = shown;
+      const history = await (await connectionTo(chat.computerId)).history(chat.agentId, shown.session.id, known);
+      known = history.updatedAt;
+      session = { state: history.state, error: undefined };
+      const messages = history.messages?.map((item, index): Message => ({ ...item, id: `history-${index}`, status: 'done' }));
+      update = messages ? { messages, updatedAt: history.updatedAt } : {};
+    } catch (error) {
+      update = {};
+      session = { error: error instanceof Error ? error.message : String(error) };
+    }
+    // The user may have sent a message in the meantime. Then the chat goes its own way.
+    if (state.chats[chatId]?.session?.isFollowing) {
+      updateChat(chatId, (chat) => ({ ...update, session: { ...chat.session!, ...session } }));
+      if (update.messages) void saveChat(chatId);
+    }
+    await new Promise((resolve) => setTimeout(resolve, FOLLOW_MS));
+  }
+  following.delete(chatId);
+}
+
 export async function deleteChat(id: string): Promise<void> {
   stopChat(id);
   const { [id]: _, ...chats } = state.chats;
@@ -258,6 +324,7 @@ export function setOpenChat(id: string | undefined): void {
   openChatId = id;
   for (const { chatId, detach } of live.values()) if (chatId !== id) detach.abort();
   checkProgress();
+  if (id) void followSession(id);
 }
 
 /** Stops the agent if it is working on this chat. */
@@ -281,7 +348,8 @@ export function sendMessage(chatId: string, text: string): void {
   if (!chat) return;
   const question: Message = { id: randomId(), role: 'user', text, tools: [], status: 'done' };
   const answer: Message = { id: randomId(), role: 'agent', text: '', tools: [], status: 'working' };
-  updateChat(chatId, () => ({ updatedAt: Date.now(), messages: [...chat.messages, question, answer] }));
+  const session = chat.session && { ...chat.session, isFollowing: false };
+  updateChat(chatId, () => ({ updatedAt: Date.now(), messages: [...chat.messages, question, answer], session }));
 
   const { stop, detach } = { stop: new AbortController(), detach: new AbortController() };
   live.set(answer.id, { chatId, stop, detach });
@@ -291,6 +359,7 @@ export function sendMessage(chatId: string, text: string): void {
       agentId: chat.agentId,
       text,
       conversationId: chat.conversationId,
+      sessionId: chat.conversationId ? undefined : chat.session?.id,
       signal: stop.signal,
       detach: detach.signal,
       onSent: (pending) => {

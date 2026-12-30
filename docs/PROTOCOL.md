@@ -30,6 +30,8 @@ Each request is one Blocks task.
   chat can see or answer them, once. Characters that could disguise a command are shown as codes.
 - Only the chat on screen has a live connection, because phones allow few at a time. The app asks for the progress of
   the others in one encrypted request every 5 seconds.
+- `sessions` and `history` let a paired phone read the Claude and Codex sessions on the computer, in any folder,
+  including what was said there before pairing.
 - If the bridge does not acknowledge within 40 seconds, the phone cancels, so that an old message does not run later.
 
 ## A new key for every message
