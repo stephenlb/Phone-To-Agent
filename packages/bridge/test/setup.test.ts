@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { findAgents } from '../src/agents/detect.ts';
 import { findPane, listPanes, pressEscape, typeInto } from '../src/agents/panes.ts';
-import { qrSvg, servePairingPage } from '../src/pairing-page.ts';
+import { parseOrganizations } from '../src/blocks.ts';
+import { redact, sshCommand } from '../src/computers.ts';
+import { chooseInBrowser, qrSvg, servePairingPage } from '../src/pairing-page.ts';
 import { Store } from '../src/store.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'p2a-setup-'));
@@ -45,6 +47,49 @@ test('the pairing page is private and shows the outcome', async () => {
   await finished;
   await assert.rejects(fetch(page.url));
   assert.match(qrSvg('x'.repeat(300)), /viewBox="-4 -4 69 69"/);
+});
+
+test('the organization question of the Blocks CLI is understood, and answered on a page', async () => {
+  const question = `  You belong to multiple organizations. Select one:
+    [1] Ann (Home) (019db27b-7cb8-79c0-9b2b-de46f50cd58e)
+    [2] <Acme> (019dcc83-2022-74d4-a355-fc9438596e32)
+  Enter number: `;
+  assert.equal(parseOrganizations(question.slice(0, -20)), undefined);
+  assert.deepEqual(parseOrganizations(question), [{ number: '1', name: 'Ann (Home)' }, { number: '2', name: '<Acme>' }]);
+
+  const path = process.env.PATH;
+  const bin = mkdtempSync(join(root, 'bin-'));
+  for (const name of ['open', 'xdg-open']) writeFileSync(join(bin, name), `#!/bin/sh\nprintf %s "$1" > ${bin}/url\n`, { mode: 0o755 });
+  try {
+    process.env.PATH = `${bin}:${path}`;
+    const chosen = chooseInBrowser('Which?', ['Ann', '<Acme>'], new AbortController().signal);
+    let url = '';
+    for (let i = 0; i < 100 && !url; i++) {
+      await sleep(20);
+      if (existsSync(join(bin, 'url'))) url = readFileSync(join(bin, 'url'), 'utf8');
+    }
+    assert.ok(!(await (await fetch(url)).text()).includes('<Acme>'));
+    assert.equal((await fetch(new URL('/', url))).status, 404);
+    const post = (choice: string) => fetch(url, { method: 'POST', body: new URLSearchParams({ choice }) });
+    assert.equal((await post('7')).status, 400);
+    assert.equal((await post('1')).status, 200);
+    assert.equal(await chosen, 1);
+    const ended = new AbortController();
+    const waiting = chooseInBrowser('Which?', ['a'], ended.signal);
+    setTimeout(() => ended.abort(), 100);
+    await assert.rejects(waiting, /ended/);
+  } finally {
+    process.env.PATH = path;
+  }
+});
+
+test('SSH addresses cannot carry options or commands, and secrets stay out of the output', () => {
+  for (const good of ['web', 'me@10.0.0.2', 'ssh://me@host:2222', 'me@[::1]']) assert.ok(sshCommand(good, false, 'https://x.io/a').includes(good));
+  for (const bad of ['-oProxyCommand=x', 'a b', 'a;b', "a'b", '$(x)', '']) assert.throws(() => sshCommand(bad, false, 'https://x.io/a'));
+  assert.throws(() => sshCommand('a', false, "https://x.io/'; ls"));
+  const command = sshCommand('a', false, 'https://x.io/a').at(-1)!;
+  assert.equal(command.split("'").length, 3);
+  assert.equal(redact('x bk_abc123 p2a1:ab-c_d y'), 'x bk_*** p2a1:*** y');
 });
 
 const hasTmux = spawnSync('tmux', ['-V']).status === 0;

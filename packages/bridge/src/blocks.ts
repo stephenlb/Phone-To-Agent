@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { AgentCard, AgentInstanceHandle } from '@blocks-network/sdk';
 import { RECEIVED } from '@phone-to-agent/protocol';
+import { chooseInBrowser } from './pairing-page.ts';
 import type { BridgeServer } from './server.ts';
 import type { Config } from './store.ts';
 
@@ -53,17 +54,20 @@ function withTemporaryFolder<T>(use: (dir: string) => T): T {
 }
 
 /**
- * Signs in to Blocks in the browser and returns a new API key. With `isRemote`, the browser may be
- * on another device. Its last page then does not load, so the user copies its address over instead.
+ * Who answers the questions of the Blocks CLI: the user in this terminal, with a browser on this
+ * computer or on another device, or the user in a browser on this computer, without a terminal.
  */
-export async function signIn(isRemote: boolean): Promise<string> {
+export type SignInMode = 'terminal' | 'terminal-elsewhere' | 'browser';
+
+/** Signs in to Blocks in the browser and returns a new API key. */
+export async function signIn(mode: SignInMode): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), 'phone-to-agent-'));
   try {
     // Signing in changes the active profile of the Blocks CLI. Put it back afterwards.
     const profiles = blocks(['profile', 'list'], { encoding: 'utf8' });
     const active = /^\* (\S+)/m.exec(String(profiles.stdout))?.[1];
     const args = ['login', '--network', '--profile', 'phone-to-agent', '--write-env', '--dir', dir];
-    const isDone = isRemote ? await signInRemotely(args) : blocks(args, { stdio: 'inherit' }).status === 0;
+    const isDone = mode === 'terminal' ? blocks(args, { stdio: 'inherit' }).status === 0 : await signInWithAnswers(args, mode);
     if (active) blocks(['profile', 'use', active], { stdio: 'ignore' });
     let env = '';
     try {
@@ -79,23 +83,51 @@ export async function signIn(isRemote: boolean): Promise<string> {
   }
 }
 
-async function signInRemotely(args: string[]): Promise<boolean> {
-  const [command, first] = spawnSync('blocks', ['--version']).error ? ['npx', ['--yes', '@blocks-network/cli']] as const : ['blocks', []] as const;
-  const login = spawn(command, [...first, ...args], { stdio: ['ignore', 'inherit', 'inherit'] });
+/** The organizations in the question of the Blocks CLI, once it is complete. */
+export function parseOrganizations(output: string): { number: string; name: string }[] | undefined {
+  if (!/Enter number:\s*$/.test(output)) return undefined;
+  const question = output.slice(output.lastIndexOf('organizations'));
+  return [...question.matchAll(/^\s*\[(\d+)\] (.+?)(?: \([0-9a-f-]{36}\))?\s*$/gm)].map(([, number, name]) => ({ number: number!, name: name! }));
+}
+
+async function signInWithAnswers(args: string[], mode: SignInMode): Promise<boolean> {
+  const isInstalled = !spawnSync('blocks', ['--version']).error;
+  const [command, first] = isInstalled ? ['blocks', []] : ['npx', ['--yes', '@blocks-network/cli']];
+  const login = spawn(command as string, [...(first as string[]), ...args], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const controller = new AbortController();
+  const { signal } = controller;
   const ended = new Promise<boolean>((resolve) => {
     login.on('error', () => resolve(false));
     login.on('exit', (code) => resolve(code === 0));
+  }).finally(() => controller.abort());
+  login.stdin.on('error', () => {});
+  if (mode === 'terminal-elsewhere') {
+    console.log('Open the link below on any device and sign in. If the last page then does not load, copy its address and paste it here.');
+  }
+  let output = '';
+  login.stdout.setEncoding('utf8').on('data', (text: string) => {
+    process.stdout.write(text);
+    output += text;
+    const organizations = parseOrganizations(output);
+    if (!organizations) return;
+    output = '';
+    if (mode !== 'browser') return; // the user sees the question
+    chooseInBrowser('Which Blocks organization should Phone to Agent use?', organizations.map(({ name }) => name), signal)
+      .then((index) => login.stdin.write(`${organizations[index]!.number}\n`))
+      .catch((error: Error) => {
+        console.log(error.message);
+        login.kill();
+      });
   });
-  const controller = new AbortController();
-  void ended.then(() => controller.abort());
+  if (mode === 'browser') return ended;
+
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
-  console.log('Open the link below on any device and sign in. If the last page then does not load, copy its address and paste it here.');
   try {
-    while (!controller.signal.aborted) {
-      const address = (await prompt.question('', { signal: controller.signal })).trim();
-      if (!address) continue;
-      if (/^http:\/\/(127\.0\.0\.1|localhost):\d+\/callback\?\S+$/.test(address)) await fetch(address).catch(() => {});
-      else console.log('That is not the right address. It starts with http://127.0.0.1');
+    while (!signal.aborted) {
+      const answer = (await prompt.question('', { signal })).trim();
+      if (/^\d+$/.test(answer)) login.stdin.write(`${answer}\n`);
+      else if (/^http:\/\/(127\.0\.0\.1|localhost):\d+\/callback\?\S+$/.test(answer)) await fetch(answer).catch(() => {});
+      else if (answer) console.log('That is not the right address. It starts with http://127.0.0.1');
     }
   } catch {
     // Signed in, or gave up.

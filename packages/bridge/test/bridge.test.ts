@@ -86,6 +86,25 @@ test('pairing: claims once, replaces the key, and gives nothing else to a pairin
   await assert.rejects(call(claim, { from: pending }), /decrypted/);
 });
 
+test('invitations to other computers reach only their phone, until it is done or they expire', async () => {
+  const { store, device, call } = setup();
+  const other = { ...device, id: randomId(), key: toBase64Url(randomBytes(32)) };
+  store.writeDevice(other);
+  const until = Date.now() + 60_000;
+  store.writeDevice({ ...device, invitations: [{ code: 'one', deviceId: '1', until }, { code: 'old', deviceId: '2', until: 1 }] });
+  const invitations = async (from = device) => {
+    const { result } = await call({ op: 'sessions' }, { from });
+    assert.ok(result.ok && result.op === 'sessions');
+    return result.invitations ?? [];
+  };
+  assert.deepEqual(await invitations(), ['one']);
+  assert.deepEqual(await invitations(other), []);
+  await call({ op: 'invitation-done', deviceId: '1' }, { from: other });
+  assert.deepEqual(await invitations(), ['one']);
+  await call({ op: 'invitation-done', deviceId: '1' });
+  assert.deepEqual(await invitations(), []);
+});
+
 test('expired codes, unknown and revoked phones, and replays are refused', async () => {
   const { store, server, device, call } = setup();
   const expired = { id: randomId(), name: 'x', key: toBase64Url(randomBytes(32)), pendingUntil: Date.now() - 1 };

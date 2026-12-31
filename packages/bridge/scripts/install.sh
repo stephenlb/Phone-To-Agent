@@ -1,6 +1,8 @@
 #!/bin/sh
 # Installs or updates Phone to Agent for the current user, in ~/.phone-to-agent.
 # https://github.com/stephenlb/Phone-To-Agent
+#
+# With the argument "join", another computer runs it over SSH. See packages/bridge/src/computers.ts.
 set -eu
 
 site="${P2A_SITE:-https://stephenlb.github.io/Phone-To-Agent}"
@@ -55,10 +57,11 @@ main() {
   echo "Installing Phone to Agent..."
   # npm does not look for a new version at an address that it already installed from.
   npm install --prefix "$home/app" --no-audit --no-fund --no-update-notifier --loglevel error \
-    "$site/phone-to-agent.tgz?$(date +%s)" >/dev/null
+    "$site/phone-to-agent.tgz?$(date +%s)" </dev/null >/dev/null
+  if [ "${1:-}" = join ]; then exec "$home/app/node_modules/.bin/phone-to-agent" join; fi
   # Started through "curl | sh", the input is this script. Use the terminal, if there is one.
   if [ -t 1 ] && (: </dev/tty) 2>/dev/null; then exec "$home/app/node_modules/.bin/phone-to-agent" install </dev/tty; fi
   exec "$home/app/node_modules/.bin/phone-to-agent" install </dev/null
 }
 
-main
+main "$@"

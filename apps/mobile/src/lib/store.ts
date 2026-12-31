@@ -5,6 +5,7 @@ import {
   Connection,
   type Credentials,
   DetachedError,
+  OfflineError,
   pairWithCode,
   type PendingRequest,
 } from '@phone-to-agent/client';
@@ -15,6 +16,7 @@ import {
   type SessionInfo,
   type SessionState,
   type ToolUse,
+  decodePairingCode,
   fromBase64Url,
   openLocal,
   randomBytes,
@@ -22,6 +24,7 @@ import {
   sealLocal,
   toBase64Url,
 } from '@phone-to-agent/protocol';
+import * as Device from 'expo-device';
 import { useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 import { showError } from './dialogs';
@@ -32,6 +35,8 @@ export interface Computer {
   id: string;
   name: string;
   agents: AgentInfo[];
+  /** The computer that brought it here, until the user has seen the notice. */
+  addedBy?: string;
 }
 
 export interface Message {
@@ -169,12 +174,42 @@ function connectionTo(computerId: string): Promise<Connection> {
   return connection;
 }
 
-export async function pairComputer(code: string, deviceName: string): Promise<void> {
-  const { credentials, name, agents } = await pairWithCode(code, deviceName);
+export async function pairComputer(code: string, addedBy?: string): Promise<void> {
+  const { credentials, name, agents } = await pairWithCode(code, Device.deviceName ?? Device.modelName ?? 'Phone');
   await setSecret(`computer.${credentials.deviceId}`, JSON.stringify(credentials));
-  setState({ computers: [...state.computers, { id: credentials.deviceId, name, agents }], online: { ...state.online, [credentials.deviceId]: true } });
+  setState({ computers: [...state.computers, { id: credentials.deviceId, name, agents, addedBy }], online: { ...state.online, [credentials.deviceId]: true } });
   await saveComputers();
   refreshComputer(credentials.deviceId).catch(() => {}); // fetches keys, so that the first message goes out faster
+}
+
+export async function dismissNotice(id: string): Promise<void> {
+  setState({ computers: state.computers.map((computer) => (computer.id === id ? { ...computer, addedBy: undefined } : computer)) });
+  await saveComputers();
+}
+
+/** Ids from pairing codes. Each is tried once, unless there is no connection. */
+const accepting = new Set<string>();
+
+/** Pairs with computers that the user added from another computer, without showing a code. */
+async function acceptInvitations(from: string, codes: string[]): Promise<void> {
+  for (const code of codes) {
+    const { agentName, computerName, deviceId } = decodePairingCode(code);
+    if (accepting.has(deviceId)) continue;
+    accepting.add(deviceId);
+    try {
+      const known = await Promise.all(state.computers.map(({ id }) => getSecret(`computer.${id}`)));
+      const isKnown = known.some((secret) => secret && (JSON.parse(secret) as Credentials).agentName === agentName);
+      if (!isKnown) await pairComputer(code, state.computers.find(({ id }) => id === from)?.name);
+    } catch (error) {
+      if (error instanceof OfflineError || error instanceof TypeError) {
+        accepting.delete(deviceId);
+        continue;
+      }
+      showError(`Could not add ${computerName}`, error);
+    }
+    // If this fails, the computer offers it again, and it is known by then.
+    await connectionTo(from).then((connection) => connection.finishInvitation(deviceId)).catch(() => {});
+  }
 }
 
 export async function refreshComputer(id: string): Promise<void> {
@@ -187,7 +222,7 @@ export async function refreshComputer(id: string): Promise<void> {
   }
   const { computerName: name, agents } = info;
   setState({
-    computers: state.computers.map((computer) => (computer.id === id ? { id, name, agents } : computer)),
+    computers: state.computers.map((computer) => (computer.id === id ? { ...computer, name, agents } : computer)),
     online: { ...state.online, [id]: true },
   });
   await saveComputers();
@@ -234,7 +269,9 @@ export function createChat(computerId: string, agent: AgentInfo): string {
 }
 
 export async function listSessions(computerId: string): Promise<SessionInfo[]> {
-  return (await connectionTo(computerId)).sessions();
+  const { sessions, invitations } = await (await connectionTo(computerId)).sessions();
+  if (invitations?.length) void acceptInvitations(computerId, invitations);
+  return sessions;
 }
 
 /** Returns the chat for a session, and creates it if needed. */

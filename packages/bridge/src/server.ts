@@ -121,8 +121,17 @@ export class BridgeServer {
         return { ok: true, op: 'unpair' };
       case 'chat':
         return this.chat(config, device, requestId, request, signal, events);
-      case 'sessions':
-        return { ok: true, op: 'sessions', sessions: await listSessions(config.agents, this.store.sessionsOf(device.id)) };
+      case 'sessions': {
+        const sessions = await listSessions(config.agents, this.store.sessionsOf(device.id));
+        const invitations = this.store.readDevice(device.id)?.invitations?.filter(({ until }) => until > Date.now());
+        return { ok: true, op: 'sessions', sessions, invitations: invitations?.map(({ code }) => code) };
+      }
+      case 'invitation-done': {
+        const current = this.store.readDevice(device.id);
+        const invitations = current?.invitations?.filter(({ deviceId }) => deviceId !== request.deviceId);
+        if (current) this.store.writeDevice({ ...current, invitations: invitations?.length ? invitations : undefined });
+        return { ok: true, op: 'invitation-done' };
+      }
       case 'history': {
         const agent = findAgent(config, request.agentId);
         const session = await findSession(agent, request.sessionId);

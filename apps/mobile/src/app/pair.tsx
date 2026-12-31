@@ -1,5 +1,4 @@
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import * as Device from 'expo-device';
 import { router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -30,7 +29,7 @@ export default function Pair() {
     setBusy(true);
     setError('');
     try {
-      await pairComputer(value, Device.deviceName ?? Device.modelName ?? 'Phone');
+      await pairComputer(value);
       router.dismissTo('/');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));

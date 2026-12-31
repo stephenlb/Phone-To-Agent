@@ -12,6 +12,14 @@ This protocol itself has not had an independent security review.
 3. Both derive the device key: `HKDF(X25519 shared secret, salt = QR secret)`. The QR secret then stops working, and
    a photo of a used code does not decrypt later messages.
 
+### Computers added from another computer
+
+`add-computer` runs the installer on the new computer over SSH and sends it the Blocks API key through that connection.
+The new computer returns one pairing code for each paired phone. The first computer hands them to the phones in encrypted
+replies to `sessions`, and deletes each once the phone is done with it. The phone then pairs as above, and shows which
+computer added the new one. These codes are never displayed, and are valid for 7 days, because the user may not open the app
+sooner. So **a paired computer can add computers to the app**, and whoever controls it can too.
+
 ## Messages
 
 Each request is one Blocks task.

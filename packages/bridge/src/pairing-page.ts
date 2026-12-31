@@ -1,5 +1,5 @@
 /**
- * Shows the pairing code in a browser on this computer. A coding agent can open it for the
+ * Pages in a browser on this computer. They show the pairing code: a coding agent can open it for the
  * user, without the code ending up in the agent's conversation, and so at its model provider.
  */
 import { spawn, spawnSync } from 'node:child_process';
@@ -33,9 +33,9 @@ export function qrSvg(text: string): string {
 
 const escape = (text: string) => text.replace(/[&<>"]/g, (char) => `&#${char.charCodeAt(0)};`);
 
-const page = (link: string, code: string, computer: string, minutes: number) => `<!doctype html>
+const head = (title: string) => `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="referrer" content="no-referrer">
-<title>Pair a phone with ${escape(computer)}</title>
+<title>${escape(title)}</title>
 <style>
   :root { color-scheme: light dark; font: 17px/1.5 system-ui, sans-serif }
   body { max-width: 30rem; margin: 6vh auto; padding: 0 1.25rem; text-align: center }
@@ -43,7 +43,43 @@ const page = (link: string, code: string, computer: string, minutes: number) => 
   svg { width: min(100%, 24rem); border-radius: 12px }
   textarea { width: 100%; box-sizing: border-box; font: 13px/1.4 ui-monospace, monospace }
   details { margin-top: 1.5rem; text-align: left }
-</style>
+  button { display: block; width: 100%; min-height: 3rem; margin: .75rem 0; font: inherit; cursor: pointer }
+</style>`;
+
+/** Asks the user a question on a page. Resolves with the index of the answer. */
+export async function chooseInBrowser(question: string, options: string[], signal: AbortSignal): Promise<number> {
+  const path = `/${randomBytes(16).toString('hex')}`;
+  const buttons = options.map((option, index) => `<button name="choice" value="${index}">${escape(option)}</button>`).join('');
+  const form = `${head(question)}<main><h1>${escape(question)}</h1><form method="post">${buttons}</form></main></html>`;
+  const thanks = `${head('Phone to Agent')}<main><h1>Thank you</h1><p>A QR code to scan with your phone appears in a moment.</p></main></html>`;
+  let answer = (_index: number) => {};
+  const answered = new Promise<number>((resolve) => (answer = resolve));
+  const server = createServer((request, response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    response.setHeader('X-Frame-Options', 'DENY');
+    if (request.url !== path) return void response.writeHead(404).end();
+    response.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (request.method !== 'POST') return void response.end(form);
+    let body = '';
+    request.on('data', (data) => (body += data));
+    request.on('end', () => {
+      const index = Number(new URLSearchParams(body).get('choice') ?? NaN);
+      if (!options[index]) return void response.writeHead(400).end();
+      response.end(thanks, () => answer(index));
+    });
+  });
+  await new Promise<void>((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as { port: number };
+  try {
+    if (!openInBrowser(`http://127.0.0.1:${port}${path}`)) throw new Error('Could not open the browser.');
+    const aborted = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('Signing in ended.')), { once: true }));
+    return await Promise.race([answered, aborted]);
+  } finally {
+    server.close();
+  }
+}
+
+const page = (link: string, code: string, computer: string, minutes: number) => `${head(`Pair a phone with ${computer}`)}
 <main>
   <h1>Scan this with your phone's camera</h1>
   <div id="code">

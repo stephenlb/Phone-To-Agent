@@ -7,7 +7,7 @@ import { Button } from '../components/button';
 import { Row } from '../components/row';
 import { SessionRow } from '../components/session-row';
 import { confirm, showError } from '../lib/dialogs';
-import { type Chat, chatActivity, createChat, deleteChat, refreshComputer, removeComputer, useStore, watchSessions } from '../lib/store';
+import { type Chat, chatActivity, createChat, deleteChat, dismissNotice, refreshComputer, removeComputer, useStore, watchSessions } from '../lib/store';
 import { useTheme } from '../lib/theme';
 
 export default function Home() {
@@ -78,6 +78,14 @@ export default function Home() {
               <Text style={{ color: theme.muted }}>Remove</Text>
             </Pressable>
           </View>
+          {computer.addedBy && (
+            <View accessibilityRole="alert" style={[styles.notice, { backgroundColor: theme.card }]}>
+              <Text style={[styles.noticeText, { color: theme.text }]}>Added by {computer.addedBy}. If that was not you, remove it.</Text>
+              <Pressable accessibilityRole="button" hitSlop={12} onPress={() => void dismissNotice(computer.id)}>
+                <Text style={[styles.sessionsText, { color: theme.accent }]}>OK</Text>
+              </Pressable>
+            </View>
+          )}
           {computer.agents.length === 0 && (
             <Text style={{ color: theme.muted }}>No agents yet. Install one there, then pull to refresh.</Text>
           )}
@@ -164,6 +172,8 @@ const styles = StyleSheet.create({
   dot: { width: 8, height: 8, borderRadius: 4, marginLeft: 4 },
   status: { fontSize: 13 },
   subsection: { marginTop: 12 },
+  notice: { flexDirection: 'row', alignItems: 'center', gap: 16, borderRadius: 12, padding: 14 },
+  noticeText: { flex: 1, fontSize: 15, lineHeight: 21 },
   sessions: { minHeight: 44, justifyContent: 'center', alignItems: 'center' },
   sessionsText: { fontSize: 16, fontWeight: '500' },
   add: { fontSize: 24, paddingHorizontal: 8 },

@@ -115,9 +115,13 @@ export class Connection {
     this.expect('unpair', await this.request({ op: 'unpair' }));
   }
 
-  /** Sessions that were started on the computer. */
-  async sessions(): Promise<SessionInfo[]> {
-    return this.expect('sessions', await this.request({ op: 'sessions' })).sessions;
+  /** Sessions that were started on the computer, and codes of other computers to pair with. */
+  async sessions(): Promise<{ sessions: SessionInfo[]; invitations?: string[] }> {
+    return this.expect('sessions', await this.request({ op: 'sessions' }));
+  }
+
+  async finishInvitation(deviceId: string): Promise<void> {
+    this.expect('invitation-done', await this.request({ op: 'invitation-done', deviceId }));
   }
 
   /** The latest messages of such a session, unless nothing changed since `known`. */

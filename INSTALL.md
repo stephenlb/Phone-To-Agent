@@ -21,6 +21,15 @@ installation completes by itself and shows the QR code.
   they give access to the user's computer.
 - The command can be repeated safely. Repeating it is also how to update.
 
+## Another computer or a server
+
+If Phone to Agent is already on this computer and paired with a phone, the user can have you add others that they reach over
+SSH. The phone then shows them by itself. Allow it 10 minutes:
+
+```bash
+~/.phone-to-agent/bin/phone-to-agent add-computer user@server
+```
+
 ## If the user says that it did not work
 
 ```bash

@@ -185,6 +185,8 @@ export type BridgeRequest =
   /** Asks about chat requests without live events. Text and tools are only returned for `detail`. */
   | { op: 'progress'; requestIds: string[]; detail?: string }
   | { op: 'approve'; approvalId: string; allow: boolean }
+  /** The phone is done with an invitation from `sessions`. The id is the one in the pairing code. */
+  | { op: 'invitation-done'; deviceId: string }
   | { op: 'unpair' };
 
 /** Blocks status message that tells the phone the bridge has started on its request. */
@@ -202,7 +204,9 @@ export type BridgeResult =
   | { ok: true; op: 'claim'; publicKey: string; computerName: string; agents: AgentInfo[] }
   | { ok: true; op: 'info'; computerName: string; agents: AgentInfo[] }
   | { ok: true; op: 'chat'; text: string; conversationId: string }
-  | { ok: true; op: 'sessions'; sessions: SessionInfo[] }
+  /** `invitations` are pairing codes of computers that the user added from this one. */
+  | { ok: true; op: 'sessions'; sessions: SessionInfo[]; invitations?: string[] }
+  | { ok: true; op: 'invitation-done' }
   | { ok: true; op: 'type' }
   | { ok: true; op: 'interrupt' }
   | { ok: true; op: 'history'; state: SessionState; canType: boolean; updatedAt: number; messages?: HistoryItem[] }

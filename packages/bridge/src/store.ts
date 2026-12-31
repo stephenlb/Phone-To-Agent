@@ -23,6 +23,14 @@ export interface Device {
   /** Set until the phone claims the pairing code. */
   pendingUntil?: number;
   pairedAt?: string;
+  /** Computers that the user added from this one, for the phone to pair with. Secret. */
+  invitations?: Invitation[];
+}
+
+export interface Invitation {
+  code: string;
+  deviceId: string;
+  until: number;
 }
 
 export interface Conversation {

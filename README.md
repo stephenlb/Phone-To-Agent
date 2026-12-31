@@ -24,10 +24,23 @@ Follow the guide at https://raw.githubusercontent.com/stephenlb/Phone-To-Agent/m
 
 That is all. It runs in the background, and starts when you log in.
 
-Repeat on every computer; your phone shows them all. Later, just ask your agent: "stop Phone to Agent",
-"pair another phone", "add my website project to Phone to Agent", or "uninstall Phone to Agent".
+Later, just ask your agent: "stop Phone to Agent", "pair another phone", "add my website project to Phone to Agent", or
+"uninstall Phone to Agent".
 
-To install without an agent, e.g. on a server without a screen, run this in a terminal. It shows the QR code there:
+## More computers and servers
+
+Tell the agent on a computer that is already paired:
+
+```
+Add my server user@server to Phone to Agent
+```
+
+It installs over your SSH connection, and the server then appears in the app by itself: no signing in, and no code to
+scan. Your agent runs `phone-to-agent add-computer user@server`. It needs SSH login with a key; with a password, run that
+command yourself. The new computer needs macOS, or Linux with systemd, and gets your Blocks API key.
+
+For a computer that you cannot reach over SSH, repeat the steps above. If a server without a screen is your first computer,
+run this there. It shows the QR code in the terminal:
 
 ```bash
 curl -fsSL https://stephenlb.github.io/Phone-To-Agent/install.sh | sh
@@ -56,6 +69,7 @@ Your agent runs these for you. The command is `~/.phone-to-agent/bin/phone-to-ag
 | `status`, `logs` | Is it running? What went wrong? |
 | `start`, `stop`, `restart`, `autostart on\|off` | Control the background service |
 | `pair`, `devices`, `revoke <device>` | Manage phones |
+| `add-computer <user@server>` | Set up another computer over SSH |
 | `agents`, `add <type>`, `remove <id>` | Manage agents. Installed ones are found automatically |
 | `uninstall` | Remove it, with all settings and pairings |
 

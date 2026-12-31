@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 export interface Service {
@@ -26,6 +26,9 @@ function run(command: string, args: string[]): { ok: boolean; output: string } {
 
 export function isBackgroundSupported(): boolean {
   if (process.platform === 'darwin') return run('launchctl', ['print', domain()]).ok;
+  // Some ways to log in do not set this.
+  const runtime = `/run/user/${process.getuid!()}`;
+  if (!process.env.XDG_RUNTIME_DIR && existsSync(runtime)) process.env.XDG_RUNTIME_DIR = runtime;
   return process.platform === 'linux' && run('systemctl', ['--user', 'show-environment']).ok;
 }
 
@@ -124,7 +127,7 @@ export function startBackground(service: Service): void {
   if (isNew) {
     setStartsAtLogin(true);
     if (!run('loginctl', ['enable-linger', userInfo().username]).ok) {
-      console.log('Note: it only runs while you are logged in. To change that: sudo loginctl enable-linger $USER');
+      console.log(`Important: it stops when you log out of this computer. To keep it running: sudo loginctl enable-linger ${userInfo().username}`);
     }
   }
   const result = run('systemctl', ['--user', 'restart', UNIT]);
@@ -161,6 +164,9 @@ export function loadShellEnvironment(): void {
   const { stdout } = spawnSync(shell, ['-ilc', script], { encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'ignore'] });
   try {
     const env = JSON.parse(stdout.split(mark)[1]!) as Record<string, string>;
+    // Over SSH and in services, the PATH lacks what the profile adds, such as the folder of an agent.
+    const folders = [process.env.PATH, env.PATH].flatMap((path) => path?.split(delimiter) ?? []);
+    process.env.PATH = [...new Set(folders.filter(Boolean))].join(delimiter);
     for (const [name, value] of Object.entries(env)) if (name !== 'BLOCKS_API_KEY') process.env[name] ??= value;
   } catch {
     console.log('Could not read the settings of your shell. Agents run without them.');

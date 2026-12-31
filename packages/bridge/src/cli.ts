@@ -7,7 +7,7 @@ import { delimiter, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { encodePairingCode, randomBytes, randomId, toBase64Url, WEB_APP } from '@phone-to-agent/protocol';
+import { decodePairingCode, encodePairingCode, randomBytes, randomId, toBase64Url, WEB_APP } from '@phone-to-agent/protocol';
 import qrcode from 'qrcode-terminal';
 import { findAgents, isInstalled } from './agents/detect.ts';
 import { agentNames, type AgentConfig, type AgentType } from './agents/index.ts';
@@ -25,6 +25,7 @@ import {
   stopBackground,
 } from './background.ts';
 import { connect, registerAgent, signIn, unregisterAgent } from './blocks.ts';
+import { JOIN_RESULT, joinOverSsh, type JoinRequest, type JoinResult, redact } from './computers.ts';
 import { claimInstance, readStatus } from './instance.ts';
 import { hasScreen, openInBrowser, servePairingPage, startDetached } from './pairing-page.ts';
 import { BridgeServer } from './server.ts';
@@ -43,6 +44,8 @@ const HELP = `Phone to Agent: reach the agents on this computer from your phone.
   phone-to-agent run                  Run in this terminal instead of in the background
 
   phone-to-agent pair                 Pair another phone
+  phone-to-agent add-computer <user@server> [--name <name>]
+                                      Set up another computer over SSH. Your phones get it by themselves
   phone-to-agent devices              List paired phones
   phone-to-agent revoke <device>      Remove a phone
 
@@ -65,23 +68,26 @@ Examples:
 process.env.PATH = [process.env.PATH, dirname(process.execPath)].filter(Boolean).join(delimiter);
 
 const PAIRING_MINUTES = 10;
+/** Codes that go from computer to phone without being shown anywhere, for when the user next opens the app. */
+const INVITATION_DAYS = 7;
 const store = new Store();
 
 // Coding agents may run commands in a terminal too. They must not see pairing codes.
 const isAgent = Boolean(process.env.CLAUDECODE || process.env.CODEX_THREAD_ID || process.env.CODEX_CI);
 const isAttended = Boolean(process.stdin.isTTY && process.stdout.isTTY) && !isAgent;
 
-async function setUp(): Promise<void> {
+async function setUp(computerName = hostname().replace(/\.local$/, '')): Promise<void> {
   let apiKey = process.env.BLOCKS_API_KEY?.trim();
   if (apiKey && !apiKey.startsWith('bk_')) throw new Error('BLOCKS_API_KEY is not a Blocks API key. They start with "bk_".');
   if (!apiKey) {
     console.log('Sign in to Blocks.ai in your browser, or create a free account. It carries the encrypted messages to your phone.\n');
-    apiKey = await signIn(isAttended && (Boolean(process.env.SSH_CONNECTION) || !hasScreen()));
+    const isElsewhere = Boolean(process.env.SSH_CONNECTION) || !hasScreen();
+    apiKey = await signIn(!isAttended ? 'browser' : isElsewhere ? 'terminal-elsewhere' : 'terminal');
   }
   const agentName = `p2a_${nodeRandomBytes(8).toString('hex')}`;
   console.log('Setting up this computer...');
   registerAgent(agentName, apiKey);
-  store.writeConfig({ agentName, apiKey, computerName: hostname().replace(/\.local$/, ''), agents: [] });
+  store.writeConfig({ agentName, apiKey, computerName, agents: [] });
 }
 
 const wrapperFile = () => join(store.dir, 'bin', 'phone-to-agent');
@@ -136,7 +142,7 @@ function findSetup(): number | undefined {
   return stdout?.includes(IN_BACKGROUND) ? pid : undefined;
 }
 
-const readSetupLog = () => readFileSync(setupLog(), 'utf8').replace(/bk_\w+/g, 'bk_***').trim();
+const readSetupLog = () => redact(readFileSync(setupLog(), 'utf8')).trim();
 
 /**
  * For coding agents: signing in takes longer than their commands may run, and they cannot talk to
@@ -163,6 +169,7 @@ async function installUnattended(): Promise<void> {
   console.log(`Almost done. Tell the user these two steps. Nothing else is needed, and there is nothing to wait for:
 
   1. Sign in to Blocks.ai in the browser window that just opened on this computer. An account is free.
+     If a page then asks for an organization, choose one.
   2. Then a QR code appears there. Scan it with the phone's camera.
 ${link ? `\nIf no window opened, this link does the same, in a browser on this computer:\n${link}\n` : ''}
 If the user is not at this computer, they can instead run this in a terminal of their own:
@@ -291,14 +298,18 @@ function logs(): void {
   console.log(readFileSync(logFile(), 'utf8').trimEnd().split('\n').slice(-50).join('\n'));
 }
 
-/** Creates a pairing code. It is removed when this process ends, unless a phone used it. */
-function createPairing() {
+function createCode(minutes: number) {
   const { agentName, apiKey, computerName } = store.readConfig();
   const deviceId = randomId();
   const secret = randomBytes(32);
-  const pendingUntil = Date.now() + PAIRING_MINUTES * 60_000;
+  const pendingUntil = Date.now() + minutes * 60_000;
   store.writeDevice({ id: deviceId, name: 'Pending', key: toBase64Url(secret), pendingUntil });
-  const code = encodePairingCode({ agentName, apiKey, deviceId, secret, computerName });
+  return { code: encodePairingCode({ agentName, apiKey, deviceId, secret, computerName }), computerName, deviceId, pendingUntil };
+}
+
+/** Creates a pairing code. It is removed when this process ends, unless a phone used it. */
+function createPairing() {
+  const { code, computerName, deviceId, pendingUntil } = createCode(PAIRING_MINUTES);
 
   const cancel = () => {
     if (store.readDevice(deviceId)?.pendingUntil) store.removeDevice(deviceId);
@@ -355,6 +366,58 @@ async function showPairingPage(): Promise<void> {
   console.log(page.url);
   await page.finish(await wait().then((name) => `Paired with ${name}`, (error: Error) => error.message));
   process.exit(0);
+}
+
+/** Sets up another computer, and lets the phones that are paired here pair with it. */
+async function addComputer(): Promise<void> {
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { name: { type: 'string' } } });
+  const [destination] = positionals;
+  if (!destination || positionals.length > 1) throw new Error('Use: phone-to-agent add-computer <user@server> [--name <name>]');
+  const { apiKey } = store.readConfig();
+  const phones = store.listDevices().filter((device) => device.pairedAt);
+  if (!phones.length) throw new Error('Pair a phone with this computer first. Run: phone-to-agent pair');
+  if (!(await readStatus(store.dir))) throw new Error('This computer is offline, so it cannot tell your phone. Run: phone-to-agent start');
+
+  console.log(`Setting up ${destination}. This can take a few minutes.`);
+  const { computerName, codes, agents } = await joinOverSsh(destination, isAttended, { apiKey, phones: phones.length, computerName: values.name });
+  const until = Date.now() + INVITATION_DAYS * 24 * 60 * 60_000;
+  phones.forEach(({ id }, index) => {
+    const device = store.readDevice(id); // may have been removed in the meantime
+    const code = codes[index];
+    if (!device || !code) return;
+    const invitation = { code, deviceId: decodePairingCode(code).deviceId, until };
+    store.writeDevice({ ...device, invitations: [...(device.invitations ?? []).filter((other) => other.until > Date.now()), invitation] });
+  });
+  console.log(`\n${computerName} is online. Agents: ${agents.join(', ') || 'none yet. They appear once they are installed there'}.`);
+  console.log(`It appears by itself in the app on ${phones.map(({ name }) => name).join(', ')}, a few seconds after the app is opened. There is nothing to scan.`);
+}
+
+/** The other side of `add-computer`: runs on the new computer, and is not for users. */
+async function joinAccount(): Promise<void> {
+  const answer = (result: JoinResult) => process.stdout.write(`${JOIN_RESULT}${JSON.stringify(result)}\n`);
+  let input = '';
+  for await (const data of process.stdin) input += data;
+  const request = JSON.parse(input) as JoinRequest;
+  if (!isBackgroundSupported()) {
+    throw new Error(
+      process.platform === 'darwin'
+        ? 'It cannot run in the background there, because nobody is logged in on the screen of that Mac. Log in there first.'
+        : 'It cannot run in the background there. That needs systemd, with services for users.',
+    );
+  }
+  loadShellEnvironment();
+  writeWrapper();
+  if (!store.hasConfig()) {
+    process.env.BLOCKS_API_KEY = request.apiKey;
+    await setUp(request.computerName);
+  } else if (request.computerName) store.writeConfig({ ...store.readConfig(), computerName: request.computerName });
+  delete process.env.BLOCKS_API_KEY;
+  findAgents(store);
+  await start();
+  installSkill(wrapperFile());
+  const { agents, computerName } = store.readConfig();
+  const codes = Array.from({ length: Math.min(request.phones, 50) }, () => createCode(INVITATION_DAYS * 24 * 60).code);
+  answer({ computerName, codes, agents: agents.map((agent) => agent.name) });
 }
 
 function devices(): void {
@@ -443,6 +506,8 @@ const commands: Record<string, () => void | Promise<void>> = {
   },
   pair,
   'pairing-page': showPairingPage,
+  'add-computer': addComputer,
+  join: joinAccount,
   devices,
   revoke: () => revoke(rest[0]),
   agents: listAgents,
