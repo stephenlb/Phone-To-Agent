@@ -405,7 +405,7 @@ test('sessions from this computer: found, readable, and continued without distur
     assert.deepEqual((await list()).map(({ id }) => id).includes(closed), false);
     // Open: goes on in a copy, and stays in that copy.
     const copy = await chat('home', { sessionId: open });
-    assert.match(copy.text, new RegExp(`via copy-of-${open} in ${folder}$`));
+    assert.ok(copy.text.endsWith(`via copy-of-${open} in ${folder}`), copy.text);
     assert.equal(store.readConversation(copy.conversationId)?.session, `copy-of-${open}`);
     assert.match((await chat('codex', { sessionId: codex })).text, new RegExp(`via ${codex}$`));
     // Opened on the computer after the phone continued it: a copy again.
