@@ -88,15 +88,21 @@ export function addUsualFolders(): void {
 
 /** Deletes folders after this process has ended, because Windows does not delete a program that runs. */
 export function removeAfterExit(folders: string[], parent: string): void {
-  const script = `
-    Wait-Process -Id $env:P2A_PID -ErrorAction SilentlyContinue
+  const quote = (text: string) => `'${text.replace(/['\u2018-\u201b]/g, '$&$&')}'`; // PowerShell also takes curly quotes for quotes
+  const encode = (script: string) => Buffer.from(script, 'utf16le').toString('base64');
+  const removal = `
+    Wait-Process -Id ${process.pid} -ErrorAction SilentlyContinue
     Start-Sleep 1
-    $env:P2A_FOLDERS -split '\\|' | ForEach-Object { Remove-Item -LiteralPath $_ -Recurse -Force -ErrorAction SilentlyContinue }
-    if (-not (Get-ChildItem -LiteralPath $env:P2A_PARENT -Force)) { Remove-Item -LiteralPath $env:P2A_PARENT }`;
-  const env = { ...process.env, P2A_PID: String(process.pid), P2A_FOLDERS: folders.join('|'), P2A_PARENT: parent };
-  // Only a detached process outlives this one, and PowerShell needs a console: conhost gives it an invisible one.
-  const args = ['--headless', 'powershell', '-NoProfile', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
-  spawn('conhost', args, { env, cwd: homedir(), stdio: 'ignore', detached: true, windowsHide: true }).unref();
+    Remove-Item -LiteralPath ${folders.map(quote).join(',')} -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not (Get-ChildItem -LiteralPath ${quote(parent)} -Force)) { Remove-Item -LiteralPath ${quote(parent)} }`;
+  // Windows starts it, without a window, because what this process starts can end together with it.
+  const start = `
+    $hidden = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
+    $command = 'powershell -NoProfile -WindowStyle Hidden -EncodedCommand ${encode(removal)}'
+    $result = Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{ CommandLine = $command; CurrentDirectory = ${quote(homedir())}; ProcessStartupInformation = $hidden }
+    exit $result.ReturnValue`;
+  const { status } = spawnSync('powershell', ['-NoProfile', '-EncodedCommand', encode(start)], { stdio: 'ignore', windowsHide: true });
+  if (status !== 0) console.log(`Some files could not be removed. You can delete this folder: ${parent}`);
 }
 
 // -------------------------------------------------------------- background

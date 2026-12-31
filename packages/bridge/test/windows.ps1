@@ -77,6 +77,8 @@ Check 'still one supervisor' ((Get-Bridges | Where-Object CommandLine -Match 'su
 
 Write-Host '--- uninstall'
 & $p2a uninstall --yes
+for ($i = 0; $i -lt 40 -and (Test-Path $root); $i++) { Start-Sleep -Milliseconds 500 }
+Get-ChildItem $root -Force -ErrorAction SilentlyContinue | Out-String | Write-Host
 Wait-For 'everything is gone' { -not (Test-Path $root) }
 Check 'nothing runs' ((Get-Bridges).Count -eq 0)
 Wait-For 'no hidden console is left' { @(Get-CimInstance Win32_Process -Filter "Name='conhost.exe'" | Where-Object CommandLine -Match '--headless.*(phone-to-agent|EncodedCommand)').Count -eq 0 }
