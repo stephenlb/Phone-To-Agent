@@ -11,6 +11,7 @@ import { parseOrganizations } from '../src/blocks.ts';
 import { redact, sshCommand } from '../src/computers.ts';
 import { chooseInBrowser, qrSvg, servePairingPage } from '../src/pairing-page.ts';
 import { Store } from '../src/store.ts';
+import { isWindows } from '../src/windows.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'p2a-setup-'));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -22,12 +23,14 @@ test('installed agents are found once, and stay away after the user removed them
     const store = new Store(mkdtempSync(join(root, 'home-')));
     const types = () => store.readConfig().agents.map((agent) => agent.type);
     store.writeConfig({ agentName: 'a', apiKey: 'k', computerName: 'c', agents: [], removed: ['codex'] });
-    for (const name of ['claude', 'codex', 'pi']) writeFileSync(join(root, name), '');
-    for (const name of ['claude', 'codex']) chmodSync(join(root, name), 0o755);
+    const program = (name: string) => join(root, isWindows ? `${name}.exe` : name);
+    for (const name of ['claude', 'codex']) writeFileSync(program(name), '', { mode: 0o755 });
+    writeFileSync(join(root, 'pi'), ''); // not a program
     findAgents(store);
     findAgents(store);
     assert.deepEqual(types(), ['claude']);
-    chmodSync(join(root, 'pi'), 0o755);
+    if (isWindows) writeFileSync(program('pi'), '');
+    else chmodSync(program('pi'), 0o755);
     findAgents(store);
     assert.deepEqual(types(), ['claude', 'pi']);
   } finally {
@@ -49,7 +52,8 @@ test('the pairing page is private and shows the outcome', async () => {
   assert.match(qrSvg('x'.repeat(300)), /viewBox="-4 -4 69 69"/);
 });
 
-test('the organization question of the Blocks CLI is understood, and answered on a page', async () => {
+// The stand-in for the browser is a shell script.
+test('the organization question of the Blocks CLI is understood, and answered on a page', { skip: isWindows }, async () => {
   const question = `  You belong to multiple organizations. Select one:
     [1] Ann (Home) (019db27b-7cb8-79c0-9b2b-de46f50cd58e)
     [2] <Acme> (019dcc83-2022-74d4-a355-fc9438596e32)

@@ -63,7 +63,8 @@ function setup(agents: AgentConfig[] = [{ id: 'echo', name: 'Echo', type: 'custo
 
 type Chat = Extract<BridgeResult, { op: 'chat' }>;
 
-test('stored secrets are owner-only', () => {
+// On Windows, the user's own folder is private already.
+test('stored secrets are owner-only', { skip: process.platform === 'win32' }, () => {
   const { store } = setup();
   assert.equal(statSync(store.dir).mode & 0o777, 0o700);
   assert.equal(statSync(join(store.dir, 'config.json')).mode & 0o777, 0o600);
@@ -400,7 +401,7 @@ test('sessions from this computer: found, readable, and continued without distur
       (await call({ op: 'chat', agentId, text: 'where', ...more })).result as Chat;
     // Closed: goes on in the same session and folder, and is then a chat of this phone.
     const same = await chat('site', { sessionId: closed });
-    assert.match(same.text, new RegExp(`via ${closed} in ${folder}$`));
+    assert.ok(same.text.endsWith(`via ${closed} in ${folder}`), same.text);
     assert.deepEqual((await list()).map(({ id }) => id).includes(closed), false);
     // Open: goes on in a copy, and stays in that copy.
     const copy = await chat('home', { sessionId: open });

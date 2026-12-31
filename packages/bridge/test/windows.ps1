@@ -79,6 +79,7 @@ Write-Host '--- uninstall'
 & $p2a uninstall --yes
 Wait-For 'everything is gone' { -not (Test-Path $root) }
 Check 'nothing runs' ((Get-Bridges).Count -eq 0)
+Wait-For 'no hidden console is left' { @(Get-CimInstance Win32_Process -Filter "Name='conhost.exe'" | Where-Object CommandLine -Match '--headless.*(phone-to-agent|EncodedCommand)').Count -eq 0 }
 Check 'nothing starts at login' (-not (Get-ItemProperty $run -ErrorAction SilentlyContinue).PhoneToAgent)
 Stop-Process $server
 $env:PATH = $old

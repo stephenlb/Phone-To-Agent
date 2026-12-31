@@ -13,8 +13,16 @@ Works with Claude, Codex, OpenCode, Pi, Oh My Pi (OMP), Freebuff, and [your own 
 
 **1. On your computer, run this in a terminal, or paste it into your coding agent:**
 
+Mac and Linux:
+
 ```bash
 curl -fsSL https://stephenlb.github.io/Phone-To-Agent/install.sh | sh
+```
+
+Windows 10 and 11, in PowerShell:
+
+```powershell
+irm https://stephenlb.github.io/Phone-To-Agent/install.ps1 | iex
 ```
 
 **2. Sign in to Blocks.ai (free)** in the browser window that opens. A QR code then appears there.
@@ -26,20 +34,20 @@ That is all. It runs in the background, and starts when you log in.
 Later, just ask your agent: "stop Phone to Agent", "pair another phone", "add my website project to Phone to Agent", or
 "uninstall Phone to Agent".
 
-## More computers and servers
+## Servers, and more computers
 
-Tell the agent on a computer that is already paired:
+A server needs no screen, no signing in, and no code to scan. First set up your own computer as above. Then tell the agent
+on it:
 
 ```
 Add my server user@server to Phone to Agent
 ```
 
-It installs over your SSH connection, and the server then appears in the app by itself: no signing in, and no code to
-scan. Your agent runs `phone-to-agent add-computer user@server`. It needs SSH login with a key; with a password, run that
+It installs over your SSH connection, and the server then appears in the app by itself. Your agent runs `phone-to-agent add-computer user@server`. It needs SSH login with a key; with a password, run that
 command yourself. The new computer needs macOS, or Linux with systemd, and gets your Blocks API key.
 
-For a computer that you cannot reach over SSH, repeat the steps above. On a server without a screen, run the command in a
-terminal of your own. It shows the link to sign in, and the QR code, right there.
+For a computer that you cannot reach over SSH, or that runs Windows, repeat the steps above on it. If a server is your only
+computer, run the command in a terminal there: it shows a link to open on another device, and then the QR code.
 
 ## Sessions that are already running
 
@@ -57,7 +65,8 @@ the app asks you, with **Allow** and **Deny**.
 
 ## Commands
 
-Your agent runs these for you. The command is `~/.phone-to-agent/bin/phone-to-agent`.
+Your agent runs these for you. The command is `~/.phone-to-agent/bin/phone-to-agent`, and on Windows
+`~/.phone-to-agent/bin/phone-to-agent.cmd`.
 
 | Command | |
 |---|---|
@@ -72,7 +81,10 @@ New chats start in your home folder. Add an agent for each project you want to s
 `add claude --id website --cwd ~/code/website`. See [agents and permissions](docs/AGENTS.md).
 
 - macOS starts the service when you log in, not before. Linux with systemd starts it at boot.
-- On a Mac, it also prevents sleep while plugged in.
+- On a Mac, it also prevents sleep while plugged in. On Windows and Linux, turn off sleep in the settings to stay reachable.
+- **On Windows**, it starts when you log in, and needs no administrator rights. Sessions in a terminal cannot be typed into,
+  because there is no tmux, and Freebuff does not work. For Codex, it cannot see which sessions are open: close a session
+  there before you continue it on the phone.
 - **The web app keeps your keys in the browser**, which protects them less than a phone's keychain does. Safari deletes
   them if you do not open the page for a week; then pair again. On the home screen it keeps them.
 

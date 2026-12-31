@@ -11,6 +11,12 @@ The user only has to sign in and scan a QR code. Do the rest without asking: the
 curl -fsSL https://stephenlb.github.io/Phone-To-Agent/install.sh | sh
 ```
 
+On Windows, this works in any shell:
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://stephenlb.github.io/Phone-To-Agent/install.ps1 | iex"
+```
+
 This takes a minute or two. It installs into `~/.phone-to-agent` without administrator rights, brings its own Node.js if
 there is none, and opens a browser window for the user to sign in to Blocks.ai, which carries the encrypted messages.
 
@@ -31,6 +37,8 @@ SSH. The phone then shows them by itself. Allow it 10 minutes:
 ```
 
 ## If the user says that it did not work
+
+On Windows, the command below ends in `.cmd`.
 
 ```bash
 ~/.phone-to-agent/bin/phone-to-agent status    # what is it waiting for?

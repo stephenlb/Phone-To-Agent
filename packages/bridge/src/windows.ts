@@ -94,8 +94,9 @@ export function removeAfterExit(folders: string[], parent: string): void {
     $env:P2A_FOLDERS -split '\\|' | ForEach-Object { Remove-Item -LiteralPath $_ -Recurse -Force -ErrorAction SilentlyContinue }
     if (-not (Get-ChildItem -LiteralPath $env:P2A_PARENT -Force)) { Remove-Item -LiteralPath $env:P2A_PARENT }`;
   const env = { ...process.env, P2A_PID: String(process.pid), P2A_FOLDERS: folders.join('|'), P2A_PARENT: parent };
-  // Not "detached": PowerShell does not run without a console. It gets an invisible one, and outlives this process.
-  spawn('powershell', ['-NoProfile', '-Command', script], { env, cwd: homedir(), stdio: 'ignore', windowsHide: true }).unref();
+  // Only a detached process outlives this one, and PowerShell needs a console: conhost gives it an invisible one.
+  const args = ['--headless', 'powershell', '-NoProfile', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
+  spawn('conhost', args, { env, cwd: homedir(), stdio: 'ignore', detached: true, windowsHide: true }).unref();
 }
 
 // -------------------------------------------------------------- background
