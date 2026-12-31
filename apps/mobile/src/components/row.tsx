@@ -11,7 +11,7 @@ interface RowProps {
   activity: Activity;
   /** Number of active chats. */
   count?: number;
-  /** Shown while it is working, instead of "Working…". */
+  /** Shown while it is active, instead of the usual text. */
   activeText?: string;
   onPress: () => void;
   onLongPress?: () => void;
@@ -20,7 +20,7 @@ interface RowProps {
 export function Row({ icon, title, idleText, activity, count = 1, activeText, onPress, onLongPress }: RowProps) {
   const theme = useTheme();
   const inChats = count > 1 ? ` in ${count} chats` : '';
-  const subtitle = { idle: idleText, working: activeText ?? `Working${inChats}…`, permission: 'Needs your permission' }[activity];
+  const subtitle = { idle: idleText, working: activeText ?? `Working${inChats}…`, permission: activeText ?? 'Needs your permission' }[activity];
   return (
     <Pressable
       accessibilityRole="button"

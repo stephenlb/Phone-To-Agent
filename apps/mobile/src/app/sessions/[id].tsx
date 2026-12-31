@@ -1,11 +1,10 @@
 import type { SessionInfo } from '@phone-to-agent/protocol';
-import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { AgentIcon } from '../../components/agent-icon';
-import { Row } from '../../components/row';
-import { listSessions, openSession, useStore } from '../../lib/store';
+import { SessionRow } from '../../components/session-row';
+import { listSessions, useStore } from '../../lib/store';
 import { useTheme } from '../../lib/theme';
 
 /** Sessions that were started on the computer, to follow and continue here. */
@@ -39,21 +38,9 @@ export default function Sessions() {
     items.length > 0 && (
       <View style={styles.section}>
         <Text style={[styles.sectionTitle, { color: theme.muted }]}>{title}</Text>
-        {items.map((session) => {
-          const agent = computer?.agents.find((candidate) => candidate.id === session.agentId);
-          if (!agent) return null;
-          return (
-            <Row
-              key={session.id}
-              icon={<AgentIcon type={agent.type} name={agent.name} />}
-              title={session.title}
-              idleText={`${session.folder} · ${timeAgo(session.updatedAt)}`}
-              activeText={`${session.folder} · Working…`}
-              activity={session.state === 'working' ? 'working' : 'idle'}
-              onPress={() => router.push({ pathname: '/chat/[id]', params: { id: openSession(id, agent, session) } })}
-            />
-          );
-        })}
+        {items.map((session) => (
+          <SessionRow key={session.id} computerId={id} agents={computer?.agents ?? []} session={session} />
+        ))}
       </View>
     );
 
@@ -71,16 +58,6 @@ export default function Sessions() {
       {sessions && list('Recent', sessions.filter((session) => session.state === 'closed'))}
     </ScrollView>
   );
-}
-
-function timeAgo(time: number): string {
-  const minutes = Math.floor((Date.now() - time) / 60_000);
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} h ago`;
-  const days = Math.floor(hours / 24);
-  return days === 1 ? 'yesterday' : `${days} days ago`;
 }
 
 const styles = StyleSheet.create({

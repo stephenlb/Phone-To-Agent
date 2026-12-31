@@ -1,39 +1,51 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
-import { homedir, hostname } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { encodePairingCode, randomBytes, randomId, toBase64Url } from '@phone-to-agent/protocol';
+import { encodePairingCode, randomBytes, randomId, toBase64Url, WEB_APP } from '@phone-to-agent/protocol';
 import qrcode from 'qrcode-terminal';
+import { findAgents, isInstalled } from './agents/detect.ts';
 import { agentNames, type AgentConfig, type AgentType } from './agents/index.ts';
 import { killAllChildren } from './agents/process.ts';
 import { stopTerminalAgents } from './agents/terminal.ts';
 import {
-  installBackground,
   isBackgroundInstalled,
   isBackgroundSupported,
+  isRunningInBackground,
   loadShellEnvironment,
-  permanentScript,
   removeBackground,
+  setStartsAtLogin,
+  startBackground,
+  startsAtLogin,
+  stopBackground,
 } from './background.ts';
-import { connect, registerAgent, signIn } from './blocks.ts';
+import { connect, registerAgent, signIn, unregisterAgent } from './blocks.ts';
 import { claimInstance, readStatus } from './instance.ts';
+import { hasScreen, openInBrowser, servePairingPage, startDetached } from './pairing-page.ts';
 import { BridgeServer } from './server.ts';
+import { installSkill, removeSkill } from './skill.ts';
 import { Store } from './store.ts';
 
-const HELP = `Phone to Agent: chat with the agents on this computer from your phone.
+const HELP = `Phone to Agent: reach the agents on this computer from your phone.
 
-  phone-to-agent                      Set up, go online, and pair a phone
+  phone-to-agent install              Set up, start in the background, and pair a phone
+  phone-to-agent uninstall [--yes]    Stop, and remove everything it stored
+
+  phone-to-agent status [--json]      Show what is running
+  phone-to-agent start | stop | restart
+  phone-to-agent autostart on|off     Start at login, or not (default: on)
+  phone-to-agent logs                 Show the end of the log
+  phone-to-agent run                  Run in this terminal instead of in the background
 
   phone-to-agent pair                 Pair another phone
   phone-to-agent devices              List paired phones
   phone-to-agent revoke <device>      Remove a phone
 
-  phone-to-agent agents               List agents
+  phone-to-agent agents               List agents. Installed ones are found automatically
   phone-to-agent add <type> [options] [-- extra agent arguments]
       types: ${Object.keys(agentNames).join(', ')}
       --cwd <folder>    Folder the agent works in (default: current folder)
@@ -43,10 +55,6 @@ const HELP = `Phone to Agent: chat with the agents on this computer from your ph
       --jsonl           custom only: the command prints JSON lines
   phone-to-agent remove <id>          Remove an agent
 
-  phone-to-agent status               Show whether this computer is online
-  phone-to-agent background on|off    Run in the background and at login
-  phone-to-agent start                Go online in this terminal, without questions
-
 Examples:
   phone-to-agent add claude --id website --cwd ~/code/website
   phone-to-agent add custom --id echo --name Echo -- node ./my-agent.js
@@ -55,35 +63,37 @@ Examples:
 const PAIRING_MINUTES = 10;
 const store = new Store();
 
-function isInstalled(command: string): boolean {
-  return spawnSync('which', [command]).status === 0;
-}
-
-async function askYesNo(question: string): Promise<boolean> {
-  const prompt = createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    return !/^n/i.test((await prompt.question(`${question} [Y/n] `)).trim());
-  } finally {
-    prompt.close();
-  }
-}
+const isAttended = Boolean(process.stdin.isTTY && process.stdout.isTTY);
 
 function setUp(): void {
   let apiKey = process.env.BLOCKS_API_KEY?.trim();
   if (apiKey && !apiKey.startsWith('bk_')) throw new Error('BLOCKS_API_KEY is not a Blocks API key. They start with "bk_".');
   if (!apiKey) {
-    if (!process.stdin.isTTY) throw new Error('Run this in a terminal, or set BLOCKS_API_KEY.');
-    console.log('Your phone reaches this computer through Blocks.ai. Sign in or create a free account in your browser.\n');
+    if (!isAttended && !hasScreen()) {
+      throw new Error(
+        'This needs the user: a free Blocks.ai account connects the phone, and there is no screen here to sign in.\n' +
+          `Ask the user to run this in a terminal of their own:\n\n  ${wrapperFile()} install\n\n` +
+          'On a server without a browser, they can create a key at https://app.blocks.ai/manage/api-keys\n' +
+          'and set BLOCKS_API_KEY for that command.',
+      );
+    }
+    console.log('Your phone reaches this computer through Blocks.ai. Sign in or create a free account in the browser window.\n');
     apiKey = signIn();
   }
   const agentName = `p2a_${nodeRandomBytes(8).toString('hex')}`;
   console.log('Setting up this computer...');
   registerAgent(agentName, apiKey);
+  store.writeConfig({ agentName, apiKey, computerName: hostname().replace(/\.local$/, ''), agents: [] });
+}
 
-  const types = (Object.keys(agentNames) as AgentType[]).filter((type) => type !== 'custom' && isInstalled(type));
-  const agents = types.map((type): AgentConfig => ({ id: type, name: agentNames[type], type, cwd: homedir() }));
-  store.writeConfig({ agentName, apiKey, computerName: hostname().replace(/\.local$/, ''), agents });
-  console.log(`Agents found: ${agents.map((agent) => agent.name).join(', ') || 'none. Install one, then use "add"'}.`);
+const wrapperFile = () => join(store.dir, 'bin', 'phone-to-agent');
+
+/** A command that works from anywhere, also without npm's folder in the PATH. */
+function writeWrapper(): void {
+  const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+  mkdirSync(join(store.dir, 'bin'), { recursive: true, mode: 0o700 });
+  const command = [process.execPath, realpathSync(process.argv[1]!)].map(quote).join(' ');
+  writeFileSync(wrapperFile(), `#!/bin/sh\nP2A_HOME=${quote(store.dir)} exec ${command} "$@"\n`, { mode: 0o700 });
 }
 
 /** Goes online in this process. Resolves with a function that goes offline, or undefined if already running. */
@@ -104,87 +114,138 @@ async function goOnline(): Promise<(() => void) | undefined> {
   };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
-  disconnect = await connect(config, new BridgeServer(store));
+  disconnect = await connect(config, new BridgeServer(store, () => findAgents(store)));
   instance.setStatus('online');
   console.log(`${config.computerName} is online.`);
   return offline;
 }
 
-async function start(): Promise<void> {
+async function run(): Promise<void> {
+  findAgents(store);
   if (!(await goOnline())) throw new Error('Already running. See: phone-to-agent status');
 }
 
-/** The default command: does whatever is still missing. */
-async function up(): Promise<void> {
+/** Does whatever is still missing, so it can be repeated, e.g. after an update. */
+async function install(): Promise<void> {
+  writeWrapper();
   if (!store.hasConfig()) setUp();
-  const running = await readStatus(store.dir);
-  const offline = running ? undefined : await goOnline();
-  if (running) console.log('This computer is online.');
+  findAgents(store);
+  const { agents } = store.readConfig();
+  console.log(`Agents found: ${agents.map((agent) => agent.name).join(', ') || 'none yet. They appear once they are installed'}.`);
+  const isPaired = store.listDevices().some((device) => device.pairedAt);
 
-  if (!store.listDevices().some((device) => device.pairedAt)) await pair();
-  else if (running) console.log('To pair another phone: phone-to-agent pair\nAll commands: phone-to-agent help');
-
-  if (!offline) return;
-  if (process.stdin.isTTY && isBackgroundSupported() && !isBackgroundInstalled()) {
-    const awake = process.platform === 'darwin' ? ' This also keeps your Mac awake while it is plugged in.' : '';
-    console.log(`\nTo reach your agents any time, this can run in the background and start at login.${awake}`);
-    if (await askYesNo('Turn that on?')) {
-      offline();
-      await backgroundOn();
-      process.exit(0);
-    }
+  if (!isBackgroundSupported()) {
+    console.log('It cannot run in the background here, so it runs in this terminal. That needs macOS, or Linux with systemd.');
+    if (!(await readStatus(store.dir))) await goOnline();
+    if (!isPaired) await pair();
+    console.log('Keep this terminal open. Press Ctrl+C to go offline.');
+    return;
   }
-  console.log('Keep this terminal open. Press Ctrl+C to go offline.');
+  await start();
+  installSkill(wrapperFile());
+  if (!isPaired && !isAttended && !hasScreen()) {
+    console.log('\nNo phone is paired yet, and there is no screen to show the code on.');
+    console.log(`Ask the user to run this in a terminal of their own:\n\n  ${wrapperFile()} pair`);
+  } else if (!isPaired) await pair();
+  console.log(`\nInstalled. To manage it, use: ${wrapperFile()} help`);
 }
 
-async function backgroundOn(): Promise<void> {
+async function start(): Promise<void> {
   store.readConfig();
-  if (!isBackgroundSupported()) throw new Error('This needs macOS, or Linux with systemd. Use "start" with your own service manager.');
-  if (!isBackgroundInstalled() && (await readStatus(store.dir))) {
-    throw new Error('It is running in another terminal. Stop it there with Ctrl+C first.');
+  if (!isBackgroundSupported()) throw new Error('This needs macOS, or Linux with systemd. Use "run" with your own service manager.');
+  if (!isRunningInBackground() && (await readStatus(store.dir))) {
+    throw new Error('It is running in a terminal. Stop it there with Ctrl+C first.');
   }
+  writeWrapper();
   console.log('Starting in the background...');
-  const script = permanentScript(process.argv[1]!, store.dir);
-  const log = join(store.dir, 'bridge.log');
-  installBackground({ command: [process.execPath, script, 'start', '--background'], path: process.env.PATH ?? '', home: store.dir, log });
+  const command = [process.execPath, realpathSync(process.argv[1]!), 'run', '--background'];
+  startBackground({ command, path: process.env.PATH ?? '', home: store.dir, log: logFile() });
   for (let i = 0; i < 60; i++) {
     await sleep(500);
     if ((await readStatus(store.dir)) === 'online') {
-      console.log('Done. It is online and starts at login. To turn that off: phone-to-agent background off');
+      console.log(`Online.${startsAtLogin() ? ' It also starts when you log in to this computer.' : ''}`);
+      if (process.platform === 'darwin') console.log('This Mac stays awake for it while it is plugged in.');
       return;
     }
   }
-  throw new Error(`It did not come online. See ${log}`);
+  throw new Error(`It did not come online. See: phone-to-agent logs`);
 }
 
-async function background(action: string | undefined): Promise<void> {
-  if (action === 'on') await backgroundOn();
-  else if (action === 'off') {
-    removeBackground();
-    console.log('Turned off. This computer is no longer reachable unless you start it in a terminal.');
-  } else throw new Error('Use: phone-to-agent background on|off');
+const logFile = () => join(store.dir, 'bridge.log');
+
+async function stop(): Promise<void> {
+  const wasRunning = await readStatus(store.dir);
+  stopBackground();
+  for (let i = 0; i < 20 && (await readStatus(store.dir)); i++) await sleep(250);
+  if (await readStatus(store.dir)) throw new Error('It is running in a terminal. Stop it there with Ctrl+C.');
+  const again = isBackgroundInstalled() && startsAtLogin() ? ' It starts again at the next login; to prevent that: autostart off' : '';
+  console.log(`${wasRunning ? 'Stopped.' : 'It was not running.'}${again}`);
+}
+
+function autostart(action: string | undefined): void {
+  if (action !== 'on' && action !== 'off') throw new Error('Use: phone-to-agent autostart on|off');
+  if (!isBackgroundInstalled()) throw new Error('It is not installed. Run: phone-to-agent install');
+  setStartsAtLogin(action === 'on');
+  console.log(action === 'on' ? 'It starts at login.' : 'It no longer starts at login. If it is running now, it keeps running.');
+}
+
+async function uninstall(): Promise<void> {
+  if (!rest.includes('--yes')) {
+    if (!isAttended) throw new Error('This removes all settings and pairings. Confirm with the user, then add --yes.');
+    const prompt = createInterface({ input: process.stdin, output: process.stdout });
+    const answer = await prompt.question('Remove Phone to Agent, with its settings and pairings? Your agents are not touched. [y/N] ');
+    prompt.close();
+    if (!/^y/i.test(answer.trim())) return;
+  }
+  removeBackground();
+  for (let i = 0; i < 20 && (await readStatus(store.dir)); i++) await sleep(250);
+  if (await readStatus(store.dir)) throw new Error('It is running in a terminal. Stop it there with Ctrl+C first.');
+  if (store.hasConfig()) {
+    const { agentName, apiKey } = store.readConfig();
+    if (!unregisterAgent(agentName, apiKey)) {
+      console.log(`Could not remove "${agentName}" from your Blocks account. You can do that at https://app.blocks.ai`);
+    }
+  }
+  removeSkill();
+  store.removeAll();
+  console.log('Removed. The Blocks API key still exists; delete it at https://app.blocks.ai/manage/api-keys');
 }
 
 async function status(): Promise<void> {
-  const config = store.readConfig();
+  if (!store.hasConfig()) {
+    if (rest.includes('--json')) console.log(JSON.stringify({ installed: false }));
+    else console.log('Not installed. Run: phone-to-agent install');
+    return;
+  }
+  const { computerName, agents } = store.readConfig();
   const state = (await readStatus(store.dir)) ?? 'offline';
-  console.log(`${config.computerName}: ${state}${isBackgroundInstalled() ? ', runs in the background' : ''}`);
-  console.log(`Agents: ${config.agents.map((agent) => agent.name).join(', ') || 'none'}`);
-  console.log(`Phones: ${store.listDevices().filter((device) => device.pairedAt).map((device) => device.name).join(', ') || 'none'}`);
+  const isInBackground = isBackgroundInstalled() && isRunningInBackground();
+  const atLogin = isBackgroundInstalled() && startsAtLogin();
+  const phones = store.listDevices().filter((device) => device.pairedAt);
+  if (rest.includes('--json')) {
+    const list = agents.map(({ id, name, type, cwd }) => ({ id, name, type, cwd }));
+    const devices = phones.map(({ id, name, pairedAt }) => ({ id, name, pairedAt }));
+    console.log(JSON.stringify({ installed: true, computer: computerName, state, background: isInBackground, autostart: atLogin, agents: list, phones: devices }, null, 2));
+    return;
+  }
+  console.log(`${computerName}: ${state}${isInBackground ? ', in the background' : ''}. ${atLogin ? 'Starts' : 'Does not start'} at login.`);
+  console.log(`Agents: ${agents.map((agent) => agent.name).join(', ') || 'none'}`);
+  console.log(`Phones: ${phones.map((device) => device.name).join(', ') || 'none. Run: phone-to-agent pair'}`);
 }
 
-async function pair(): Promise<void> {
+function logs(): void {
+  if (!existsSync(logFile())) return console.log('There is no log yet.');
+  console.log(readFileSync(logFile(), 'utf8').trimEnd().split('\n').slice(-50).join('\n'));
+}
+
+/** Creates a pairing code. It is removed when this process ends, unless a phone used it. */
+function createPairing() {
   const { agentName, apiKey, computerName } = store.readConfig();
-  if (!(await readStatus(store.dir))) throw new Error('This computer is offline. Run: phone-to-agent');
   const deviceId = randomId();
   const secret = randomBytes(32);
   const pendingUntil = Date.now() + PAIRING_MINUTES * 60_000;
   store.writeDevice({ id: deviceId, name: 'Pending', key: toBase64Url(secret), pendingUntil });
   const code = encodePairingCode({ agentName, apiKey, deviceId, secret, computerName });
-
-  qrcode.generate(code, { small: true });
-  console.log(`Scan this with the Phone to Agent app, or paste this code:\n\n${code}\n`);
-  console.log(`Keep it private: it gives access to your agents. It works once, for ${PAIRING_MINUTES} minutes.`);
 
   const cancel = () => {
     if (store.readDevice(deviceId)?.pendingUntil) store.removeDevice(deviceId);
@@ -192,21 +253,54 @@ async function pair(): Promise<void> {
   process.once('exit', cancel);
   const interrupt = () => process.exit(130);
   process.once('SIGINT', interrupt);
-  try {
-    while (Date.now() < pendingUntil) {
-      await sleep(500);
-      const device = store.readDevice(deviceId);
-      if (!device) break;
-      if (!device.pendingUntil) {
-        console.log(`Paired with ${JSON.stringify(device.name)}.`);
-        return;
+  /** Resolves with the name of the phone. */
+  const wait = async (): Promise<string> => {
+    try {
+      while (Date.now() < pendingUntil) {
+        await sleep(500);
+        const device = store.readDevice(deviceId);
+        if (!device) break;
+        if (!device.pendingUntil) return device.name;
       }
+    } finally {
+      process.off('SIGINT', interrupt);
+      cancel();
     }
-  } finally {
-    process.off('SIGINT', interrupt);
-    cancel();
+    throw new Error('The pairing code has expired. Run "phone-to-agent pair" for a new one.');
+  };
+  return { code, link: `${WEB_APP}#${code}`, computerName, wait };
+}
+
+async function pair(): Promise<void> {
+  store.readConfig();
+  if (!(await readStatus(store.dir))) throw new Error('This computer is offline. Run: phone-to-agent start');
+  if (!isAttended) {
+    // Probably a coding agent. What is printed here would go to its model provider.
+    if (!hasScreen()) {
+      throw new Error(`There is no screen to show the pairing code on. Ask the user to run this in a terminal of their own:\n\n  ${wrapperFile()} pair`);
+    }
+    const url = await startDetached([process.execPath, process.argv[1]!, 'pairing-page']);
+    if (!openInBrowser(url)) throw new Error(`Could not open the browser. Ask the user to run this in a terminal: ${wrapperFile()} pair`);
+    console.log('A page with a QR code has opened on this computer. The user scans it with the phone camera within 10 minutes.');
+    console.log('To check whether it worked: phone-to-agent devices');
+    return;
   }
-  throw new Error('The pairing code has expired. Run "phone-to-agent pair" for a new one.');
+  const { code, link, wait } = createPairing();
+  qrcode.generate(link, { small: true });
+  console.log("Scan this with your phone's camera to use the web app, or with the Phone to Agent app.");
+  console.log(`Or paste this code in the app:\n\n${code}\n`);
+  console.log(`Keep it private: it gives access to your agents. It works once, for ${PAIRING_MINUTES} minutes.`);
+  console.log(`Paired with ${JSON.stringify(await wait())}.`);
+}
+
+/** Runs detached, for `pair`. Prints the address of the page and nothing else. */
+async function showPairingPage(): Promise<void> {
+  process.stdout.on('error', () => {}); // nobody listens after the first line
+  const { code, link, computerName, wait } = createPairing();
+  const page = await servePairingPage(link, code, computerName, PAIRING_MINUTES);
+  console.log(page.url);
+  await page.finish(await wait().then((name) => `Paired with ${name}`, (error: Error) => error.message));
+  process.exit(0);
 }
 
 function devices(): void {
@@ -259,7 +353,8 @@ function add(argv: string[]): void {
     if (extra.length) agent.args = extra;
     if (!isInstalled(type)) console.log(`Note: "${type}" is not installed yet.`);
   }
-  store.writeConfig({ ...config, agents: [...config.agents, agent] });
+  const removed = config.removed?.filter((other) => other !== type);
+  store.writeConfig({ ...config, agents: [...config.agents, agent], removed });
   console.log(`Added ${agent.name}, working in ${cwd}. Refresh the app to see it.`);
 }
 
@@ -267,20 +362,33 @@ function remove(id: string | undefined): void {
   const config = store.readConfig();
   const agents = config.agents.filter((agent) => agent.id !== id);
   if (agents.length === config.agents.length) throw new Error('Unknown agent. See: phone-to-agent agents');
-  store.writeConfig({ ...config, agents });
+  const types = config.agents.filter((agent) => agent.id === id).map((agent) => agent.type);
+  const gone = types.filter((type) => !agents.some((agent) => agent.type === type));
+  store.writeConfig({ ...config, agents, removed: [...(config.removed ?? []), ...gone] });
   console.log(`Removed ${id}.`);
 }
 
-const [command = 'up', ...rest] = process.argv.slice(2);
+const [command = 'install', ...rest] = process.argv.slice(2);
 const commands: Record<string, () => void | Promise<void>> = {
-  up,
-  start: () => {
-    if (rest[0] === '--background') loadShellEnvironment();
-    return start();
-  },
+  install,
+  uninstall,
   status,
-  background: () => background(rest[0]),
+  start: () => {
+    // Services that were installed by earlier versions use this.
+    if (rest[0] !== '--background') return start();
+    loadShellEnvironment();
+    return run();
+  },
+  stop,
+  restart: start,
+  autostart: () => autostart(rest[0]),
+  logs,
+  run: () => {
+    if (rest[0] === '--background') loadShellEnvironment();
+    return run();
+  },
   pair,
+  'pairing-page': showPairingPage,
   devices,
   revoke: () => revoke(rest[0]),
   agents: listAgents,

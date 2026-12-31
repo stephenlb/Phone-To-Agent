@@ -16,6 +16,7 @@ import {
   sealLocal,
   sealRequest,
   toBase64Url,
+  WEB_APP,
 } from '../src/index.ts';
 
 const key = randomBytes(32);
@@ -31,6 +32,7 @@ test('base64url matches Node for every length', () => {
 test('pairing code round-trips and rejects junk', () => {
   const code = { agentName: 'a', apiKey: 'bk_x', deviceId: randomId(), secret: randomBytes(32), computerName: 'Mäc 💻' };
   assert.deepEqual(decodePairingCode(` ${encodePairingCode(code)}\n`), code);
+  assert.deepEqual(decodePairingCode(`${WEB_APP}#${encodePairingCode(code)}`), code);
   assert.throws(() => decodePairingCode('https://example.com'), /not a Phone to Agent/);
   assert.throws(() => decodePairingCode(encodePairingCode(code).slice(0, -8)), /damaged/);
 });

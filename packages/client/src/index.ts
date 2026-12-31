@@ -81,11 +81,13 @@ const MAX_ONE_TIME_KEYS = 10;
 /** Must be well below the time for which the computer remembers requests. */
 const RESEND_WITHIN_MS = 60_000;
 
-let baseUrl: string | undefined;
-
-/** Reaches the Blocks API through another address. Web pages need this, because Blocks does not allow them. */
-export function setBlocksUrl(url: string): void {
-  baseUrl = url;
+/**
+ * Blocks lets web pages use an API key, but not trade it for a short-lived token as the SDK
+ * normally does. So in a browser the key itself serves as the token.
+ */
+function blocksLogin(apiKey: string) {
+  const isWebPage = typeof document !== 'undefined';
+  return isWebPage ? { tokenProvider: async () => ({ token: apiKey, expiresIn: 24 * 60 * 60 }) } : { apiKey };
 }
 
 export class Connection {
@@ -121,6 +123,16 @@ export class Connection {
   /** The latest messages of such a session, unless nothing changed since `known`. */
   async history(agentId: string, sessionId: string, known?: number): Promise<Success<'history'>> {
     return this.expect('history', await this.request({ op: 'history', agentId, sessionId, known }));
+  }
+
+  /** Types into a session that is open in a terminal. Its history then shows what happens. */
+  async type(agentId: string, sessionId: string, text: string): Promise<void> {
+    this.expect('type', await this.request({ op: 'type', agentId, sessionId, text }));
+  }
+
+  /** Interrupts such a session. */
+  async interrupt(agentId: string, sessionId: string): Promise<void> {
+    this.expect('interrupt', await this.request({ op: 'interrupt', agentId, sessionId }));
   }
 
   /**
@@ -160,7 +172,7 @@ export class Connection {
   }
 
   private getClient(): Promise<TaskClient> {
-    this.client ??= TaskClient.create({ billingMode: 'free', apiKey: this.credentials.apiKey, ...(baseUrl && { baseUrl }) }).catch((error) => {
+    this.client ??= TaskClient.create({ billingMode: 'free', ...blocksLogin(this.credentials.apiKey) }).catch((error) => {
       this.client = undefined; // let the next request try again
       throw error;
     });

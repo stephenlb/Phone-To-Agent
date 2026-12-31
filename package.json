@@ -12,7 +12,8 @@
     "test": "node --test \"packages/*/test/*.test.ts\"",
     "test:live": "node packages/bridge/test/live.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p apps/mobile/tsconfig.json",
-    "start": "node packages/bridge/dist/cli.js"
+    "start": "node packages/bridge/dist/cli.js",
+    "build:web": "node apps/mobile/scripts/build-web.mjs"
   },
   "engines": {
     "node": ">=22.18"

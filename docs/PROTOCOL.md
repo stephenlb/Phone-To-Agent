@@ -32,6 +32,9 @@ Each request is one Blocks task.
   the others in one encrypted request every 5 seconds.
 - `sessions` and `history` let a paired phone read the Claude and Codex sessions on the computer, in any folder,
   including what was said there before pairing.
+- `type` pastes a message into the tmux pane of an open session, and `interrupt` presses Escape there. The bridge types
+  only while the agent is idle and in the foreground, so that text never answers a permission question or reaches the
+  shell. A leading "!" is defused, because the agent would run the text as a shell command.
 - If the bridge does not acknowledge within 40 seconds, the phone cancels, so that an old message does not run later.
 
 ## A new key for every message
@@ -63,6 +66,14 @@ or drop messages, or stop a running one.
 
 **At rest:** on the phone, keys are in the iOS Keychain or Android Keystore, and chats are encrypted with a key kept
 there. On the computer, keys are in `~/.phone-to-agent`, readable only by your user.
+
+**The web app** encrypts its keys with a key that the browser does not reveal. Code that runs in the page could still use
+it, so the page's policy allows no other code, and connections only to Blocks. You do trust GitHub Pages, and whoever can
+push to this repository, to deliver the right page. The pairing code is in the part of the link after "#", which browsers
+do not send, and the page removes it from the address.
+
+**Coding agents** that manage the service do not get to see pairing codes. The code is shown on a page on the computer
+itself, or in the user's own terminal.
 
 ## Limits to know about
 

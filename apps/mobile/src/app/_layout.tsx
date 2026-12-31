@@ -1,6 +1,7 @@
-import { Stack } from 'expo-router';
+import { router, Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
+import { getLinkedCode } from '../lib/pairing-link';
 import { showError } from '../lib/dialogs';
 import { initStore, useStore } from '../lib/store';
 import { useTheme } from '../lib/theme';
@@ -14,6 +15,9 @@ export default function Layout() {
   useEffect(() => {
     initStore().catch((error) => showError('Could not open your data', error));
   }, []);
+  useEffect(() => {
+    if (ready && getLinkedCode()) router.push('/pair');
+  }, [ready]);
   if (!ready) return null;
   return (
     <>

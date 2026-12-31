@@ -4,7 +4,8 @@ import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, Pressable,
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ApprovalCard } from '../../components/approval-card';
 import { Markdown } from '../../components/markdown';
-import { type Message, sendMessage, setOpenChat, stopChat, useStore } from '../../lib/store';
+import { showError } from '../../lib/dialogs';
+import { type AttachedSession, interruptSession, type Message, sendMessage, setOpenChat, stopChat, typeInSession, useStore } from '../../lib/store';
 import { useTheme } from '../../lib/theme';
 
 // Approximate native header height, which the keyboard offset must include.
@@ -16,6 +17,7 @@ export default function ChatScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { chats, computers } = useStore();
   const [draft, setDraft] = useState('');
+  const [typing, setTyping] = useState(false);
   const chat = chats[id];
   useFocusEffect(
     useCallback(() => {
@@ -28,13 +30,26 @@ export default function ChatScreen() {
 
   const computer = computers.find((candidate) => candidate.id === chat.computerId);
   const last = chat.messages.at(-1);
-  const working = last?.status === 'working' ? last : undefined;
-  const canSend = !working && draft.trim() !== '';
+  const live = chat.session?.isFollowing && chat.session.canType ? chat.session : undefined;
+  const working = live ? live.state !== 'open' : last?.status === 'working';
+  const canSend = !working && !typing && draft.trim() !== '';
 
   const send = () => {
     if (!canSend) return;
-    sendMessage(chat.id, draft.trim());
+    const text = draft.trim();
     setDraft('');
+    if (!live) return sendMessage(chat.id, text);
+    setTyping(true);
+    typeInSession(chat.id, text)
+      .catch((error) => {
+        setDraft(text);
+        showError('Not sent', error);
+      })
+      .finally(() => setTyping(false));
+  };
+  const stop = () => {
+    if (live) interruptSession(chat.id).catch((error) => showError('Could not stop the agent', error));
+    else stopChat(chat.id);
   };
 
   return (
@@ -65,11 +80,9 @@ export default function ChatScreen() {
       )}
       {chat.session?.isFollowing && (
         <View accessibilityLiveRegion="polite" style={[styles.session, { borderColor: theme.border }]}>
-          {chat.session.state === 'working' && <ActivityIndicator size="small" color={theme.accent} />}
+          {(typing || chat.session.state === 'working') && <ActivityIndicator size="small" color={theme.accent} />}
           <Text style={[styles.sessionText, { color: theme.muted }]}>
-            {chat.session.state === 'closed'
-              ? 'Started on your computer. Send a message to continue it.'
-              : `${chat.session.state === 'working' ? 'Working' : 'Open'} on your computer, and shown live here. If you send a message, it continues in a copy, and the original stays as it is.`}
+            {describeSession(chat.session)}
           </Text>
         </View>
       )}
@@ -87,7 +100,7 @@ export default function ChatScreen() {
           accessibilityRole="button"
           accessibilityLabel={working ? 'Stop' : 'Send'}
           disabled={!working && !canSend}
-          onPress={working ? () => stopChat(chat.id) : send}
+          onPress={working ? stop : send}
           style={[styles.send, { backgroundColor: theme.accent, opacity: working || canSend ? 1 : 0.4 }]}
         >
           <Text style={[styles.sendIcon, { color: theme.onAccent }]}>{working ? '■' : '↑'}</Text>
@@ -95,6 +108,16 @@ export default function ChatScreen() {
       </View>
     </KeyboardAvoidingView>
   );
+}
+
+function describeSession({ state, canType }: AttachedSession): string {
+  if (state === 'closed') return 'Started on your computer. Send a message to continue it.';
+  if (canType) {
+    if (state === 'waiting') return 'It asks something in the terminal. Answer it there, or stop it here.';
+    return `${state === 'working' ? 'Working in' : 'Connected to'} the terminal on your computer. Your messages go straight into it.`;
+  }
+  const now = { working: 'Working', waiting: 'Asks something', open: 'Open' }[state];
+  return `${now} on your computer, and shown live here. If you send a message, it continues in a copy, and the original stays as it is.`;
 }
 
 function Bubble({ chatId, message }: { chatId: string; message: Message }) {

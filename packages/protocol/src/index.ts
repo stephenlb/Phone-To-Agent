@@ -78,8 +78,12 @@ export function encodePairingCode(code: PairingCode): string {
   return PAIRING_PREFIX + toBase64Url(encoder.encode(JSON.stringify(fields)));
 }
 
+/** The web app. The code follows "#", which browsers do not send to the server. */
+export const WEB_APP = 'https://stephenlb.github.io/Phone-To-Agent/';
+
+/** Also accepts a link that ends in the code. */
 export function decodePairingCode(text: string): PairingCode {
-  const trimmed = text.trim();
+  const trimmed = text.trim().replace(/^https:\/\/[^#]*#/, '');
   if (!trimmed.startsWith(PAIRING_PREFIX)) throw new Error('This is not a Phone to Agent pairing code.');
   let fields: unknown;
   try {
@@ -143,8 +147,11 @@ export interface Progress {
   tools?: ToolUse[];
 }
 
-/** `working` and `open`: a program on the computer, usually a terminal, has the session open. */
-export type SessionState = 'working' | 'open' | 'closed';
+/**
+ * All but `closed`: a program on the computer, usually a terminal, has the session open.
+ * `waiting`: it asks something there, e.g. for permission.
+ */
+export type SessionState = 'working' | 'waiting' | 'open' | 'closed';
 
 /** An agent session that was started on the computer. */
 export interface SessionInfo {
@@ -153,6 +160,8 @@ export interface SessionInfo {
   title: string;
   folder: string;
   state: SessionState;
+  /** It is open in a terminal that the bridge can type into. */
+  canType: boolean;
   updatedAt: number;
 }
 
@@ -165,11 +174,14 @@ export interface HistoryItem {
 export type BridgeRequest =
   | { op: 'claim'; publicKey: string; deviceName: string }
   | { op: 'info' }
-  /** `sessionId` continues a session from `sessions`. If it is open on the computer, in a copy. */
+  /** `sessionId` continues a closed session from `sessions`, or a copy of one that is open. */
   | { op: 'chat'; agentId: string; text: string; conversationId?: string; sessionId?: string }
   | { op: 'sessions' }
   /** Messages are left out if nothing changed since `known`, an earlier `updatedAt`. */
   | { op: 'history'; agentId: string; sessionId: string; known?: number }
+  /** Types into the terminal in which a session is open, or presses Escape there. */
+  | { op: 'type'; agentId: string; sessionId: string; text: string }
+  | { op: 'interrupt'; agentId: string; sessionId: string }
   /** Asks about chat requests without live events. Text and tools are only returned for `detail`. */
   | { op: 'progress'; requestIds: string[]; detail?: string }
   | { op: 'approve'; approvalId: string; allow: boolean }
@@ -191,7 +203,9 @@ export type BridgeResult =
   | { ok: true; op: 'info'; computerName: string; agents: AgentInfo[] }
   | { ok: true; op: 'chat'; text: string; conversationId: string }
   | { ok: true; op: 'sessions'; sessions: SessionInfo[] }
-  | { ok: true; op: 'history'; state: SessionState; updatedAt: number; messages?: HistoryItem[] }
+  | { ok: true; op: 'type' }
+  | { ok: true; op: 'interrupt' }
+  | { ok: true; op: 'history'; state: SessionState; canType: boolean; updatedAt: number; messages?: HistoryItem[] }
   /** Requests that are not listed have ended. */
   | { ok: true; op: 'progress'; running: Progress[] }
   | { ok: true; op: 'approve' }

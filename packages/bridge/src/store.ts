@@ -1,5 +1,5 @@
 /** Files under ~/.phone-to-agent. They hold secrets, so everything is owner-only. */
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { REPLAY_WINDOW_MS } from '@phone-to-agent/protocol';
@@ -11,6 +11,8 @@ export interface Config {
   apiKey: string;
   computerName: string;
   agents: AgentConfig[];
+  /** Kinds of agents that the user removed, so that they are not found again. */
+  removed?: AgentConfig['type'][];
 }
 
 export interface Device {
@@ -49,6 +51,15 @@ export class Store {
     const config = this.read<Config>('config.json');
     if (!config) throw new Error('Not set up yet. Run: phone-to-agent init');
     return config;
+  }
+
+  /** Deletes what this program stored, and nothing else that may be in the folder. */
+  removeAll(): void {
+    for (const name of ['config.json', 'conversations.json', 'seen.json', 'bridge.log', 'bridge.sock']) {
+      rmSync(join(this.dir, name), { force: true });
+    }
+    for (const name of ['devices', 'bin', 'app']) rmSync(join(this.dir, name), { recursive: true, force: true });
+    if (existsSync(this.dir) && readdirSync(this.dir).length === 0) rmdirSync(this.dir);
   }
 
   writeConfig(config: Config): void {

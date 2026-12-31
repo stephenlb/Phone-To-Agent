@@ -8,6 +8,7 @@ import { homedir } from 'node:os';
 import { basename, join, sep } from 'node:path';
 import type { HistoryItem, SessionInfo, SessionState } from '@phone-to-agent/protocol';
 import { type AgentConfig, describeInput } from './index.ts';
+import { findPane, listPanes, type Pane } from './panes.ts';
 
 const MAX_CLOSED = 20;
 const MAX_AGE_MS = 14 * 24 * 60 * 60_000;
@@ -28,13 +29,20 @@ export interface Session extends SessionFile {
   cwd: string;
   title: string;
   state: SessionState;
+  /** Where it is open, if the bridge can type there. */
+  pane?: Pane;
+}
+
+interface Running {
+  state: SessionState;
+  pid?: number;
 }
 
 /** How to find and read the sessions of one kind of agent. */
 interface Source {
   files(): SessionFile[];
   /** Sessions that a program on this computer has open now. */
-  running(agent: AgentConfig): Promise<Map<string, SessionState>>;
+  running(agent: AgentConfig): Promise<Map<string, Running>>;
   describe(file: SessionFile): { cwd?: string; title?: string };
   read(records: any[]): HistoryItem[];
 }
@@ -142,7 +150,8 @@ const claude: Source = {
   running: async (agent) => {
     try {
       const sessions: any[] = JSON.parse(await run(agent.command ?? 'claude', ['agents', '--json']));
-      return new Map(sessions.map((session) => [session.sessionId, session.status === 'busy' ? 'working' : 'open']));
+      const states: Record<string, SessionState> = { busy: 'working', waiting: 'waiting' };
+      return new Map(sessions.map(({ sessionId, status, pid }) => [sessionId, { state: states[status] ?? 'open', pid }]));
     } catch {
       return new Map();
     }
@@ -184,9 +193,15 @@ const codex: Source = {
   },
   // Codex has no command for this, but keeps the files of open sessions open.
   running: async () => {
-    const names = (await run('lsof', ['-w', '-c', 'codex', '-Fn'])).split('\n');
-    const ids = names.filter((name) => name.endsWith('.jsonl')).map((name) => basename(name, '.jsonl').slice(-36));
-    return new Map(ids.map((id) => [id, isCodexWorking(id) ? 'working' : 'open']));
+    const found = new Map<string, Running>();
+    let pid: number | undefined;
+    for (const line of (await run('lsof', ['-w', '-c', 'codex', '-Fpn'])).split('\n')) {
+      if (line.startsWith('p')) pid = Number(line.slice(1));
+      if (!line.startsWith('n') || !line.endsWith('.jsonl')) continue;
+      const id = basename(line, '.jsonl').slice(-36);
+      found.set(id, { state: isCodexWorking(id) ? 'working' : 'open', pid });
+    }
+    return found;
   },
   describe: ({ id, path }) => {
     const start = readRecords(path, PREVIEW_BYTES, 'start');
@@ -239,6 +254,7 @@ const shorten = (path: string) => (path === homedir() || path.startsWith(homedir
 /** Sessions that are open now, and recent ones. `own` lists sessions that the phone already has as chats. */
 export async function listSessions(agents: AgentConfig[], own: ReadonlySet<string>): Promise<SessionInfo[]> {
   const types = [...new Set(agents.map((agent) => agent.type))];
+  const panes = listPanes();
   const found = await Promise.all(
     types.map(async (type): Promise<SessionInfo[]> => {
       const source = sources[type];
@@ -251,13 +267,14 @@ export async function listSessions(agents: AgentConfig[], own: ReadonlySet<strin
       return [...open, ...closed.slice(0, MAX_CLOSED)].flatMap((file) => {
         const { cwd, title } = source.describe(file);
         if (!cwd || !title) return []; // nothing was said yet
-        const state = running.get(file.id) ?? 'closed';
+        const { state, pid } = running.get(file.id) ?? { state: 'closed' };
         const agentId = bestAgent(candidates, cwd).id;
-        return [{ id: file.id, agentId, title: title.slice(0, 200), folder: shorten(cwd), state, updatedAt: file.updatedAt }];
+        const canType = pid !== undefined && findPane(pid, panes) !== undefined;
+        return [{ id: file.id, agentId, title: title.slice(0, 200), folder: shorten(cwd), state, canType, updatedAt: file.updatedAt }];
       });
     }),
   );
-  const order: SessionState[] = ['working', 'open', 'closed'];
+  const order: SessionState[] = ['waiting', 'working', 'open', 'closed'];
   return found.flat().sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state) || b.updatedAt - a.updatedAt);
 }
 
@@ -267,7 +284,8 @@ export async function findSession(agent: AgentConfig, id: string): Promise<Sessi
   if (!source || !file) throw new Error('This session no longer exists on the computer.');
   const { cwd, title = '' } = source.describe(file);
   if (!cwd || !existsSync(cwd)) throw new Error('The folder of this session no longer exists on the computer.');
-  return { ...file, cwd: realpathSync(cwd), title, state: (await source.running(agent)).get(id) ?? 'closed' };
+  const { state, pid } = (await source.running(agent)).get(id) ?? { state: 'closed' };
+  return { ...file, cwd: realpathSync(cwd), title, state, pane: pid === undefined ? undefined : findPane(pid) };
 }
 
 /** The latest messages of a session. */

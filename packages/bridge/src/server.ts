@@ -16,7 +16,9 @@ import {
   type SealedEvent,
   toBase64Url,
 } from '@phone-to-agent/protocol';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { adapters, type AgentConfig } from './agents/index.ts';
+import { pressEscape, typeInto } from './agents/panes.ts';
 import { findSession, listSessions, readHistory } from './agents/sessions.ts';
 import { OneTimeKeys } from './one-time-keys.ts';
 import type { Config, Conversation, Device, Store } from './store.ts';
@@ -36,14 +38,17 @@ interface OpenApproval {
 
 export class BridgeServer {
   private readonly store: Store;
+  private readonly findAgents: () => void;
   private readonly oneTimeKeys = new OneTimeKeys();
   private readonly busy = new Set<string>();
   private readonly approvals = new Map<string, OpenApproval>();
   /** Chat requests in progress, by request id. */
   private readonly running = new Map<string, { deviceId: string; progress: Required<Progress> }>();
 
-  constructor(store: Store) {
+  /** `findAgents` adds agents that were installed since. */
+  constructor(store: Store, findAgents: () => void = () => {}) {
     this.store = store;
+    this.findAgents = findAgents;
   }
 
   /**
@@ -94,6 +99,7 @@ export class BridgeServer {
     signal: AbortSignal,
     events: EventBuffer,
   ): Promise<BridgeResult> {
+    if (request.op === 'info' || request.op === 'claim') this.findAgents();
     const config = this.store.readConfig();
     // A pairing code is only good for pairing, and a paired phone cannot pair again.
     if ((request.op === 'claim') !== (device.pendingUntil !== undefined)) throw new Error('Unexpected request.');
@@ -122,7 +128,16 @@ export class BridgeServer {
         const session = await findSession(agent, request.sessionId);
         const { state, updatedAt } = session;
         const messages = updatedAt === request.known ? undefined : readHistory(agent, session);
-        return { ok: true, op: 'history', state, updatedAt, messages };
+        return { ok: true, op: 'history', state, canType: session.pane !== undefined, updatedAt, messages };
+      }
+      case 'type':
+        await this.typeIntoSession(findAgent(config, request.agentId), request.sessionId, request.text);
+        return { ok: true, op: 'type' };
+      case 'interrupt': {
+        const { pane, state } = await findSession(findAgent(config, request.agentId), request.sessionId);
+        if (!pane) throw new Error('This session is no longer open in a terminal that can be reached.');
+        if (state === 'working' || state === 'waiting') pressEscape(pane);
+        return { ok: true, op: 'interrupt' };
       }
       case 'progress': {
         const running = request.requestIds.flatMap((id): Progress[] => {
@@ -141,6 +156,21 @@ export class BridgeServer {
       default:
         throw new Error('This computer runs an older bridge that does not know this request. Please update it.');
     }
+  }
+
+  private async typeIntoSession(agent: AgentConfig, sessionId: string, text: string): Promise<void> {
+    if (typeof text !== 'string' || !text.trim()) throw new Error('The message is empty.');
+    const { pane, state, updatedAt } = await findSession(agent, sessionId);
+    if (!pane) throw new Error('This session is no longer open in a terminal that can be reached.');
+    // While it asks for permission, the text could count as the answer.
+    if (state !== 'open') throw new Error('The agent is busy on the computer. Wait until it is done, or stop it.');
+    await typeInto(pane, text);
+    for (let i = 0; i < 20; i++) {
+      await sleep(250);
+      const now = await findSession(agent, sessionId);
+      if (now.state !== 'open' || now.updatedAt !== updatedAt) return;
+    }
+    throw new Error('The terminal did not react to the message. Have a look at it on the computer.');
   }
 
   private async chat(

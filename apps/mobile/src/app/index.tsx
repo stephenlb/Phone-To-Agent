@@ -1,18 +1,20 @@
-import { router, Stack } from 'expo-router';
-import { useState } from 'react';
+import { router, Stack, useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AgentIcon } from '../components/agent-icon';
 import { Button } from '../components/button';
 import { Row } from '../components/row';
+import { SessionRow } from '../components/session-row';
 import { confirm, showError } from '../lib/dialogs';
-import { type Chat, chatActivity, createChat, deleteChat, refreshComputer, removeComputer, useStore } from '../lib/store';
+import { type Chat, chatActivity, createChat, deleteChat, refreshComputer, removeComputer, useStore, watchSessions } from '../lib/store';
 import { useTheme } from '../lib/theme';
 
 export default function Home() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
-  const { computers, chats, online } = useStore();
+  const { computers, chats, online, openSessions } = useStore();
+  useFocusEffect(useCallback(() => watchSessions(), []));
   const [refreshing, setRefreshing] = useState(false);
   const recent = Object.values(chats)
     .filter((chat) => chat.messages.length > 0)
@@ -44,7 +46,7 @@ export default function Home() {
       <View style={styles.empty}>
         <Text style={[styles.emptyTitle, { color: theme.text }]}>Chat with the agents on your computer</Text>
         <Text style={[styles.emptyText, { color: theme.muted }]}>
-          Run "phone-to-agent" on your computer, then scan the code it shows.
+          Install Phone to Agent on your computer, then scan the code it shows.
         </Text>
         <Button title="Pair a computer" onPress={() => router.push('/pair')} />
       </View>
@@ -77,7 +79,7 @@ export default function Home() {
             </Pressable>
           </View>
           {computer.agents.length === 0 && (
-            <Text style={{ color: theme.muted }}>No agents yet. Run "phone-to-agent add" there, then pull to refresh.</Text>
+            <Text style={{ color: theme.muted }}>No agents yet. Install one there, then pull to refresh.</Text>
           )}
           {computer.agents.map((agent) => {
             const active = recent
@@ -97,13 +99,19 @@ export default function Home() {
               />
             );
           })}
+          {Boolean(openSessions[computer.id]?.length) && (
+            <Text style={[styles.sectionTitle, styles.subsection, { color: theme.muted }]}>Open on this computer</Text>
+          )}
+          {openSessions[computer.id]?.map((session) => (
+            <SessionRow key={session.id} computerId={computer.id} agents={computer.agents} session={session} />
+          ))}
           {computer.agents.some(({ type }) => type === 'claude' || type === 'codex') && (
             <Pressable
               accessibilityRole="button"
               style={styles.sessions}
               onPress={() => router.push({ pathname: '/sessions/[id]', params: { id: computer.id } })}
             >
-              <Text style={[styles.sessionsText, { color: theme.accent }]}>Sessions on this computer</Text>
+              <Text style={[styles.sessionsText, { color: theme.accent }]}>All sessions</Text>
             </Pressable>
           )}
         </View>
@@ -155,6 +163,7 @@ const styles = StyleSheet.create({
   computerName: { flexShrink: 1 },
   dot: { width: 8, height: 8, borderRadius: 4, marginLeft: 4 },
   status: { fontSize: 13 },
+  subsection: { marginTop: 12 },
   sessions: { minHeight: 44, justifyContent: 'center', alignItems: 'center' },
   sessionsText: { fontSize: 16, fontWeight: '500' },
   add: { fontSize: 24, paddingHorizontal: 8 },

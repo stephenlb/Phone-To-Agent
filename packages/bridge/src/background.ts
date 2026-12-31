@@ -1,7 +1,7 @@
 /** Runs the bridge in the background and at login: launchd on macOS, systemd on Linux. */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir, userInfo } from 'node:os';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -81,62 +81,69 @@ WantedBy=default.target
 `;
 }
 
-/**
- * Finds a copy of this program that stays in place. `npx` runs from a cache that npm
- * may clean up, so in that case the package is installed into the settings folder.
- */
-export function permanentScript(script: string, home: string): string {
-  const real = realpathSync(script);
-  if (!real.includes(`${join('/', '_npx')}/`)) return real;
-  const packed = mkdtempSync(join(tmpdir(), 'phone-to-agent-'));
-  try {
-    const app = join(home, 'app');
-    mkdirSync(app, { recursive: true, mode: 0o700 });
-    const pack = run('npm', ['pack', dirname(dirname(real)), '--pack-destination', packed, '--ignore-scripts']);
-    const archive = readdirSync(packed).find((name) => name.endsWith('.tgz'));
-    if (!pack.ok || !archive) throw new Error(`Could not copy the program: ${pack.output}`);
-    const install = run('npm', ['install', '--prefix', app, '--no-audit', '--no-fund', join(packed, archive)]);
-    if (!install.ok) throw new Error(`Could not install the program: ${install.output}`);
-    return join(app, 'node_modules', 'phone-to-agent', 'dist', 'cli.js');
-  } finally {
-    rmSync(packed, { recursive: true, force: true });
-  }
+const isMac = process.platform === 'darwin';
+const target = () => `${domain()}/${LABEL}`;
+
+export const isRunningInBackground = () =>
+  isMac ? run('launchctl', ['print', target()]).ok : run('systemctl', ['--user', 'is-active', UNIT]).ok;
+
+export const startsAtLogin = () =>
+  isMac
+    ? !new RegExp(`"${LABEL}" => (disabled|true)`).test(run('launchctl', ['print-disabled', domain()]).output)
+    : run('systemctl', ['--user', 'is-enabled', UNIT]).ok;
+
+export function setStartsAtLogin(on: boolean): void {
+  const result = isMac
+    ? run('launchctl', [on ? 'enable' : 'disable', target()])
+    : run('systemctl', ['--user', on ? 'enable' : 'disable', UNIT]);
+  if (!result.ok) throw new Error(`Could not change this: ${result.output}`);
 }
 
-export function installBackground(service: Service): void {
-  const file = process.platform === 'darwin' ? plistFile() : unitFile();
+/** Writes the service file and starts the service, or restarts it. */
+export function startBackground(service: Service): void {
+  const file = isMac ? plistFile() : unitFile();
+  const isNew = !existsSync(file);
   mkdirSync(dirname(file), { recursive: true });
-  if (process.platform === 'darwin') {
-    if (existsSync(file)) removeBackground();
+  if (isMac) {
+    const atLogin = isNew || startsAtLogin();
+    stopBackground();
     writeFileSync(file, launchdPlist(service), { mode: 0o600 });
+    run('launchctl', ['enable', target()]); // a disabled service cannot be started at all
     // launchd can need a moment to let go of a previous instance.
     let result = run('launchctl', ['bootstrap', domain(), file]);
     for (let i = 0; !result.ok && i < 10; i++) {
       spawnSync('sleep', ['0.5']);
       result = run('launchctl', ['bootstrap', domain(), file]);
     }
-    if (!result.ok) {
-      rmSync(file);
-      throw new Error(`Could not start in the background: ${result.output}`);
-    }
+    if (!atLogin) setStartsAtLogin(false);
+    if (!result.ok) throw new Error(`Could not start in the background: ${result.output}`);
     return;
   }
   writeFileSync(file, systemdUnit(service), { mode: 0o600 });
   run('systemctl', ['--user', 'daemon-reload']);
-  run('systemctl', ['--user', 'enable', UNIT]);
+  if (isNew) {
+    setStartsAtLogin(true);
+    if (!run('loginctl', ['enable-linger', userInfo().username]).ok) {
+      console.log('Note: it only runs while you are logged in. To change that: sudo loginctl enable-linger $USER');
+    }
+  }
   const result = run('systemctl', ['--user', 'restart', UNIT]);
   if (!result.ok) throw new Error(`Could not start in the background: ${result.output}`);
-  if (!run('loginctl', ['enable-linger', userInfo().username]).ok) {
-    console.log('Note: it stops when you log out. To keep it running, use: sudo loginctl enable-linger $USER');
-  }
+}
+
+/** Stops the service until the next login. */
+export function stopBackground(): void {
+  if (isMac) run('launchctl', ['bootout', target()]);
+  else run('systemctl', ['--user', 'stop', UNIT]);
 }
 
 export function removeBackground(): void {
-  if (process.platform === 'darwin') {
-    run('launchctl', ['bootout', `${domain()}/${LABEL}`]);
+  stopBackground();
+  if (isMac) {
+    run('launchctl', ['enable', target()]); // forget the "autostart off" setting
     rmSync(plistFile(), { force: true });
   } else {
-    run('systemctl', ['--user', 'disable', '--now', UNIT]);
+    run('systemctl', ['--user', 'disable', UNIT]);
     rmSync(unitFile(), { force: true });
     run('systemctl', ['--user', 'daemon-reload']);
   }

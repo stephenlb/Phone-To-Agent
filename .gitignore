@@ -10,3 +10,4 @@ dist/
 !.env.example
 # Holds a live Blocks API key. Never commit it.
 /PROJECT.md
+dist-web/

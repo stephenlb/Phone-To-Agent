@@ -77,6 +77,14 @@ export function signIn(): string {
   });
 }
 
+/** Removes the bridge from the user's Blocks account. */
+export function unregisterAgent(agentName: string, apiKey: string): boolean {
+  return withTemporaryFolder((cwd) => {
+    const args = ['unregister', agentName, '--yes', '--api-key-stdin'];
+    return blocks(args, { cwd, input: `${apiKey}\n`, encoding: 'utf8' }).status === 0;
+  });
+}
+
 /** Registers the bridge as a private, free agent. */
 export function registerAgent(agentName: string, apiKey: string): void {
   withTemporaryFolder((dir) => {

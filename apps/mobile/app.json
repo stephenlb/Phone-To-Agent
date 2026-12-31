@@ -37,6 +37,9 @@
           "recordAudioAndroid": false
         }
       ]
-    ]
+    ],
+    "experiments": {
+      "baseUrl": "/Phone-To-Agent"
+    }
   }
 }

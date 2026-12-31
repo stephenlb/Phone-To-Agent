@@ -7,7 +7,6 @@ import {
   DetachedError,
   pairWithCode,
   type PendingRequest,
-  setBlocksUrl,
 } from '@phone-to-agent/client';
 import {
   type AgentInfo,
@@ -24,7 +23,7 @@ import {
   toBase64Url,
 } from '@phone-to-agent/protocol';
 import { useSyncExternalStore } from 'react';
-import { AppState, Platform } from 'react-native';
+import { AppState } from 'react-native';
 import { showError } from './dialogs';
 import { deleteSecret, getSecret, setSecret } from './secrets';
 
@@ -52,7 +51,9 @@ export interface AttachedSession {
   id: string;
   title: string;
   state: SessionState;
-  /** Until the first message from the phone, the chat shows what happens on the computer. */
+  /** Messages go into the terminal in which it is open. */
+  canType: boolean;
+  /** The chat shows what happens on the computer, until a message from the phone goes elsewhere. */
   isFollowing: boolean;
   error?: string;
 }
@@ -75,12 +76,11 @@ interface State {
   chats: Record<string, Chat>;
   /** By computer id. Missing while unknown. */
   online: Record<string, boolean>;
+  /** Sessions that are open on a computer now, by computer id. */
+  openSessions: Record<string, SessionInfo[]>;
 }
 
-// Development only. The dev server forwards to Blocks; see metro.config.js.
-if (Platform.OS === 'web') setBlocksUrl(window.location.origin);
-
-let state: State = { ready: false, computers: [], chats: {}, online: {} };
+let state: State = { ready: false, computers: [], chats: {}, online: {}, openSessions: {} };
 const listeners = new Set<() => void>();
 
 function setState(patch: Partial<State>): void {
@@ -238,18 +238,57 @@ export async function listSessions(computerId: string): Promise<SessionInfo[]> {
 }
 
 /** Returns the chat for a session, and creates it if needed. */
-export function openSession(computerId: string, agent: AgentInfo, { id, title, state: sessionState }: SessionInfo): string {
+export function openSession(computerId: string, agent: AgentInfo, { id, title, state: sessionState, canType }: SessionInfo): string {
   const existing = Object.values(state.chats).find(
     (chat) => chat.computerId === computerId && chat.session?.id === id && chat.session.isFollowing,
   );
   if (existing) return existing.id;
   const chatId = createChat(computerId, agent);
-  updateChat(chatId, () => ({ session: { id, title, state: sessionState, isFollowing: true } }));
+  updateChat(chatId, () => ({ session: { id, title, state: sessionState, canType, isFollowing: true } }));
   return chatId;
 }
 
+const WATCH_MS = 15_000;
+
+/** Keeps the lists of open sessions current. Returns a function that ends this. */
+export function watchSessions(): () => void {
+  const check = () => {
+    if (AppState.currentState === 'background') return;
+    for (const { id } of state.computers) {
+      if (state.online[id] === false) continue;
+      listSessions(id)
+        .then((sessions) => {
+          const open = sessions.filter((session) => session.state !== 'closed');
+          setState({ openSessions: { ...state.openSessions, [id]: open } });
+        })
+        .catch(() => {}); // the computer is shown as offline
+    }
+  };
+  check();
+  const timer = setInterval(check, WATCH_MS);
+  return () => clearInterval(timer);
+}
+
+/** Sends a message to the terminal in which the session of a chat is open. */
+export async function typeInSession(chatId: string, text: string): Promise<void> {
+  const chat = state.chats[chatId];
+  if (!chat?.session) return;
+  await (await connectionTo(chat.computerId)).type(chat.agentId, chat.session.id, text);
+  followNow();
+}
+
+export async function interruptSession(chatId: string): Promise<void> {
+  const chat = state.chats[chatId];
+  if (!chat?.session) return;
+  await (await connectionTo(chat.computerId)).interrupt(chat.agentId, chat.session.id);
+  followNow();
+}
+
 const FOLLOW_MS = 4000;
+const FOLLOW_ACTIVE_MS = 1500;
 const following = new Set<string>();
+/** Skips the pause before the next look at the session. */
+let followNow = () => {};
 
 /** Shows what happens in a session on the computer, while its chat is on screen. */
 async function followSession(chatId: string): Promise<void> {
@@ -268,7 +307,7 @@ async function followSession(chatId: string): Promise<void> {
       const { chat } = shown;
       const history = await (await connectionTo(chat.computerId)).history(chat.agentId, shown.session.id, known);
       known = history.updatedAt;
-      session = { state: history.state, error: undefined };
+      session = { state: history.state, canType: history.canType, error: undefined };
       const messages = history.messages?.map((item, index): Message => ({ ...item, id: `history-${index}`, status: 'done' }));
       update = messages ? { messages, updatedAt: history.updatedAt } : {};
     } catch (error) {
@@ -280,7 +319,10 @@ async function followSession(chatId: string): Promise<void> {
       updateChat(chatId, (chat) => ({ ...update, session: { ...chat.session!, ...session } }));
       if (update.messages) void saveChat(chatId);
     }
-    await new Promise((resolve) => setTimeout(resolve, FOLLOW_MS));
+    await new Promise<void>((resolve) => {
+      followNow = resolve;
+      setTimeout(resolve, session.state === 'working' && session.canType ? FOLLOW_ACTIVE_MS : FOLLOW_MS);
+    });
   }
   following.delete(chatId);
 }

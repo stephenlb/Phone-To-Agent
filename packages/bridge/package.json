@@ -8,7 +8,7 @@
   "files": ["dist"],
   "engines": { "node": ">=22" },
   "scripts": {
-    "prepare": "esbuild src/cli.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/cli.js --external:@blocks-network/sdk --external:qrcode-terminal --log-level=warning"
+    "prepare": "esbuild src/cli.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/cli.js --external:@blocks-network/sdk --external:qrcode-terminal --external:qrcode-terminal/* --log-level=warning"
   },
   "dependencies": {
     "@blocks-network/sdk": "1.0.23",
