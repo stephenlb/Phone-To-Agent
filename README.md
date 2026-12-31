@@ -11,16 +11,15 @@ Works with Claude, Codex, OpenCode, Pi, Oh My Pi (OMP), Freebuff, and [your own 
 
 ## Get started
 
-**1. Paste this into the coding agent on your computer:**
+**1. On your computer, run this in a terminal, or paste it into your coding agent:**
 
+```bash
+curl -fsSL https://stephenlb.github.io/Phone-To-Agent/install.sh | sh
 ```
-Install Phone to Agent on this computer, so that I can reach my coding agents from my phone.
-Follow the guide at https://raw.githubusercontent.com/stephenlb/Phone-To-Agent/main/INSTALL.md
-```
 
-**2. Sign in to Blocks.ai (free)** in the browser window that opens.
+**2. Sign in to Blocks.ai (free)** in the browser window that opens. A QR code then appears there.
 
-**3. Scan the QR code that appears** with your phone's camera. This opens the web app and pairs your phone.
+**3. Scan the QR code** with your phone's camera, and tap **Pair**. There is no app to install.
 
 That is all. It runs in the background, and starts when you log in.
 
@@ -39,12 +38,8 @@ It installs over your SSH connection, and the server then appears in the app by 
 scan. Your agent runs `phone-to-agent add-computer user@server`. It needs SSH login with a key; with a password, run that
 command yourself. The new computer needs macOS, or Linux with systemd, and gets your Blocks API key.
 
-For a computer that you cannot reach over SSH, repeat the steps above. If a server without a screen is your first computer,
-run this there. It shows the QR code in the terminal:
-
-```bash
-curl -fsSL https://stephenlb.github.io/Phone-To-Agent/install.sh | sh
-```
+For a computer that you cannot reach over SSH, repeat the steps above. On a server without a screen, run the command in a
+terminal of your own. It shows the link to sign in, and the QR code, right there.
 
 ## Sessions that are already running
 
@@ -79,20 +74,13 @@ New chats start in your home folder. Add an agent for each project you want to s
 - macOS starts the service when you log in, not before. Linux with systemd starts it at boot.
 - On a Mac, it also prevents sleep while plugged in.
 - **The web app keeps your keys in the browser**, which protects them less than a phone's keychain does. Safari deletes
-  them if you do not open the page for a week; then pair again.
+  them if you do not open the page for a week; then pair again. On the home screen it keeps them.
 
-## The app for iOS and Android
+## On your home screen (optional)
 
-There is no store version yet. To run it with [Expo Go](https://expo.dev/go), with the phone on the same Wi-Fi:
-
-```bash
-git clone https://github.com/stephenlb/Phone-To-Agent && cd Phone-To-Agent
-npm install
-npm run mobile      # scan the code with your phone, or press "w" for a browser
-```
-
-For a standalone app, use [Expo Build](https://docs.expo.dev/build/introduction/), and change the app ids in
-`apps/mobile/app.json` first.
+- **Android:** tap **Add to home screen** in the app.
+- **iPhone:** in Safari, tap Share, then **Add to Home Screen**. The new icon starts empty, because iOS keeps it apart from
+  Safari. So ask your agent to "pair another phone", and scan that code from the new icon.
 
 ## Repository
 
@@ -107,6 +95,7 @@ For a standalone app, use [Expo Build](https://docs.expo.dev/build/introduction/
 npm start            # install from this clone instead of from the web page
 npm test             # unit tests, offline
 npm run typecheck
+npm run mobile       # the native app for iOS and Android, in Expo Go. There is no store version yet
 npm run build:web    # the web page and the installer, in dist-web
 BLOCKS_API_KEY=... P2A_LIVE_AGENT=<registered agent name> npm run test:live   # over the real network
 ```

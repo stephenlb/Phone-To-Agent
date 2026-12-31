@@ -80,6 +80,7 @@ export function encodePairingCode(code: PairingCode): string {
 
 /** The web app. The code follows "#", which browsers do not send to the server. */
 export const WEB_APP = 'https://stephenlb.github.io/Phone-To-Agent/';
+export const INSTALL_COMMAND = `curl -fsSL ${WEB_APP}install.sh | sh`;
 
 /** Also accepts a link that ends in the code. */
 export function decodePairingCode(text: string): PairingCode {

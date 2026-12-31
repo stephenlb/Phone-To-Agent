@@ -75,14 +75,15 @@ const store = new Store();
 // Coding agents may run commands in a terminal too. They must not see pairing codes.
 const isAgent = Boolean(process.env.CLAUDECODE || process.env.CODEX_THREAD_ID || process.env.CODEX_CI);
 const isAttended = Boolean(process.stdin.isTTY && process.stdout.isTTY) && !isAgent;
+/** Whether the user in this terminal also sees the screen of this computer. */
+const isAtScreen = () => !process.env.SSH_CONNECTION && hasScreen();
 
 async function setUp(computerName = hostname().replace(/\.local$/, '')): Promise<void> {
   let apiKey = process.env.BLOCKS_API_KEY?.trim();
   if (apiKey && !apiKey.startsWith('bk_')) throw new Error('BLOCKS_API_KEY is not a Blocks API key. They start with "bk_".');
   if (!apiKey) {
     console.log('Sign in to Blocks.ai in your browser, or create a free account. It carries the encrypted messages to your phone.\n');
-    const isElsewhere = Boolean(process.env.SSH_CONNECTION) || !hasScreen();
-    apiKey = await signIn(!isAttended ? 'browser' : isElsewhere ? 'terminal-elsewhere' : 'terminal');
+    apiKey = await signIn(isAttended && !isAtScreen() ? 'terminal' : 'browser');
   }
   const agentName = `p2a_${nodeRandomBytes(8).toString('hex')}`;
   console.log('Setting up this computer...');
@@ -195,13 +196,13 @@ async function install(): Promise<void> {
   if (!isBackgroundSupported()) {
     console.log('It cannot run in the background here, so it runs in this terminal. That needs macOS, or Linux with systemd.');
     if (!(await readStatus(store.dir))) await goOnline();
-    if (!isPaired) await pair();
+    if (!isPaired) await pair(isAtScreen());
     console.log('Keep this terminal open. Press Ctrl+C to go offline.');
     return;
   }
   await start();
   installSkill(wrapperFile());
-  if (!isPaired) await pair();
+  if (!isPaired) await pair(isAtScreen());
   console.log(`\nInstalled. To manage it, use: ${wrapperFile()} help`);
 }
 
@@ -335,7 +336,8 @@ function createPairing() {
   return { code, link: `${WEB_APP}#${code}`, computerName, wait };
 }
 
-async function pair(): Promise<void> {
+/** `onPage` is for the installation: the user is in the browser already, because of the sign-in. */
+async function pair(onPage = false): Promise<void> {
   store.readConfig();
   if (!(await readStatus(store.dir))) throw new Error('This computer is offline. Run: phone-to-agent start');
   if (!isAttended) {
@@ -350,7 +352,18 @@ async function pair(): Promise<void> {
     console.log('To check whether it worked: phone-to-agent devices');
     return;
   }
-  const { code, link, wait } = createPairing();
+  const { code, link, computerName, wait } = createPairing();
+  if (onPage) {
+    const page = await servePairingPage(link, code, computerName, PAIRING_MINUTES);
+    if (openInBrowser(page.url)) {
+      console.log("\nLast step: scan the QR code in your browser with your phone's camera.");
+      const phone = wait();
+      await page.finish(await phone.then((name) => `Paired with ${name}`, (error: Error) => error.message));
+      console.log(`Paired with ${JSON.stringify(await phone)}.`);
+      return;
+    }
+    void page.finish('');
+  }
   qrcode.generate(link, { small: true });
   console.log("Scan this with your phone's camera to use the web app, or with the Phone to Agent app.");
   console.log(`Or paste this code in the app:\n\n${code}\n`);
@@ -504,7 +517,7 @@ const commands: Record<string, () => void | Promise<void>> = {
     if (rest[0] === '--background') loadShellEnvironment();
     return run();
   },
-  pair,
+  pair: () => pair(),
   'pairing-page': showPairingPage,
   'add-computer': addComputer,
   join: joinAccount,

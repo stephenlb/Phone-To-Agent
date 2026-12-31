@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button } from '../components/button';
 import { decodePairingCode } from '@phone-to-agent/protocol';
 import { forgetLinkedCode, getLinkedCode } from '../lib/pairing-link';
+import '../lib/scanner';
 import { pairComputer } from '../lib/store';
 import { useTheme } from '../lib/theme';
 

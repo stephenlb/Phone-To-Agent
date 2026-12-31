@@ -1,20 +1,25 @@
 import { router, Stack, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { INSTALL_COMMAND } from '@phone-to-agent/protocol';
 import { AgentIcon } from '../components/agent-icon';
 import { Button } from '../components/button';
 import { Row } from '../components/row';
 import { SessionRow } from '../components/session-row';
 import { confirm, showError } from '../lib/dialogs';
+import { useAddToHomeScreen } from '../lib/home-screen';
 import { type Chat, chatActivity, createChat, deleteChat, dismissNotice, refreshComputer, removeComputer, useStore, watchSessions } from '../lib/store';
 import { useTheme } from '../lib/theme';
+
+const canShare = Platform.OS !== 'web' || (typeof navigator !== 'undefined' && 'share' in navigator);
 
 export default function Home() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const { computers, chats, online, openSessions } = useStore();
   useFocusEffect(useCallback(() => watchSessions(), []));
+  const addToHomeScreen = useAddToHomeScreen();
   const [refreshing, setRefreshing] = useState(false);
   const recent = Object.values(chats)
     .filter((chat) => chat.messages.length > 0)
@@ -46,9 +51,14 @@ export default function Home() {
       <View style={styles.empty}>
         <Text style={[styles.emptyTitle, { color: theme.text }]}>Chat with the agents on your computer</Text>
         <Text style={[styles.emptyText, { color: theme.muted }]}>
-          Install Phone to Agent on your computer, then scan the code it shows.
+          Run this in a terminal on your computer, or give it to your coding agent there:
         </Text>
-        <Button title="Pair a computer" onPress={() => router.push('/pair')} />
+        <Text selectable style={[styles.command, { color: theme.text, backgroundColor: theme.card }]}>{INSTALL_COMMAND}</Text>
+        {canShare && (
+          <Button title="Send it to my computer" secondary onPress={() => void Share.share({ message: INSTALL_COMMAND }).catch(() => {})} />
+        )}
+        <Text style={[styles.emptyText, { color: theme.muted }]}>Then scan the code that it shows.</Text>
+        <Button title="Scan the code" onPress={() => router.push('/pair')} />
       </View>
     );
   }
@@ -67,6 +77,7 @@ export default function Home() {
           ),
         }}
       />
+      {addToHomeScreen && <Button title="Add to home screen" secondary onPress={addToHomeScreen} />}
       {computers.map((computer) => (
         <View key={computer.id} style={styles.section}>
           <View style={styles.sectionHeader}>
@@ -162,7 +173,8 @@ function OnlineStatus({ online }: { online: boolean | undefined }) {
 const styles = StyleSheet.create({
   empty: { flex: 1, justifyContent: 'center', padding: 32, gap: 16 },
   emptyTitle: { fontSize: 24, fontWeight: '700', textAlign: 'center' },
-  emptyText: { fontSize: 16, lineHeight: 23, textAlign: 'center', marginBottom: 8 },
+  emptyText: { fontSize: 16, lineHeight: 23, textAlign: 'center' },
+  command: { fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }), fontSize: 14, lineHeight: 20, borderRadius: 12, padding: 14 },
   list: { padding: 16, gap: 28 },
   section: { gap: 8 },
   sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', gap: 12 },

@@ -23,7 +23,8 @@ run('npx', ['expo', 'export', '--platform', 'web', '--output-dir', out, '--clear
 // The page holds keys, so it may only run its own code and only talk to Blocks (which uses PubNub).
 const policy = [
   "default-src 'none'",
-  "script-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'", // WebAssembly, for the QR code scanner; not eval()
+  "manifest-src 'self'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
@@ -34,11 +35,33 @@ const policy = [
 ].join('; ');
 const page = join(out, 'index.html');
 const html = readFileSync(page, 'utf8');
-const head = `<head>\n<meta http-equiv="Content-Security-Policy" content="${policy}">\n<meta name="referrer" content="no-referrer">`;
+const { expo } = JSON.parse(readFileSync(join(app, 'app.json'), 'utf8'));
+const base = `${expo.experiments.baseUrl}/`;
+const head = `<head>
+<meta http-equiv="Content-Security-Policy" content="${policy}">
+<meta name="referrer" content="no-referrer">
+<link rel="manifest" href="${base}manifest.json">
+<link rel="apple-touch-icon" href="${base}icon.png">`;
 if (!html.includes('<head>')) throw new Error('Unexpected index.html');
 writeFileSync(page, html.replace('<head>', head));
 copyFileSync(page, join(out, '404.html')); // GitHub Pages serves this for the app's other addresses
 writeFileSync(join(out, '.nojekyll'), ''); // or it leaves out the folder "_expo"
+// Lets phones put it on the home screen, where it opens like an app.
+const manifest = {
+  id: base,
+  name: expo.name,
+  short_name: 'Agents',
+  start_url: base,
+  scope: base,
+  display: 'standalone',
+  background_color: '#ffffff',
+  theme_color: '#ffffff',
+  icons: [{ src: `${base}icon.png`, sizes: '1024x1024', type: 'image/png' }],
+};
+writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2));
+copyFileSync(join(app, 'assets', 'icon.png'), join(out, 'icon.png'));
+// For browsers that cannot scan QR codes themselves, such as Safari. See src/lib/scanner.web.ts.
+copyFileSync(join(root, 'node_modules', 'zxing-wasm', 'dist', 'reader', 'zxing_reader.wasm'), join(out, 'zxing_reader.wasm'));
 // Browser code from the Blocks SDK is part of the bundle; its license has to come with it.
 copyFileSync(join(root, 'node_modules', '@blocks-network', 'sdk', 'LICENSE'), join(out, 'blocks-sdk-license.txt'));
 

@@ -54,10 +54,10 @@ function withTemporaryFolder<T>(use: (dir: string) => T): T {
 }
 
 /**
- * Who answers the questions of the Blocks CLI: the user in this terminal, with a browser on this
- * computer or on another device, or the user in a browser on this computer, without a terminal.
+ * Where the user answers the questions of the Blocks CLI: in the browser on this computer, or in this
+ * terminal, with the browser on another device.
  */
-export type SignInMode = 'terminal' | 'terminal-elsewhere' | 'browser';
+export type SignInMode = 'browser' | 'terminal';
 
 /** Signs in to Blocks in the browser and returns a new API key. */
 export async function signIn(mode: SignInMode): Promise<string> {
@@ -67,7 +67,7 @@ export async function signIn(mode: SignInMode): Promise<string> {
     const profiles = blocks(['profile', 'list'], { encoding: 'utf8' });
     const active = /^\* (\S+)/m.exec(String(profiles.stdout))?.[1];
     const args = ['login', '--network', '--profile', 'phone-to-agent', '--write-env', '--dir', dir];
-    const isDone = mode === 'terminal' ? blocks(args, { stdio: 'inherit' }).status === 0 : await signInWithAnswers(args, mode);
+    const isDone = await signInWithAnswers(args, mode);
     if (active) blocks(['profile', 'use', active], { stdio: 'ignore' });
     let env = '';
     try {
@@ -101,7 +101,7 @@ async function signInWithAnswers(args: string[], mode: SignInMode): Promise<bool
     login.on('exit', (code) => resolve(code === 0));
   }).finally(() => controller.abort());
   login.stdin.on('error', () => {});
-  if (mode === 'terminal-elsewhere') {
+  if (mode === 'terminal') {
     console.log('Open the link below on any device and sign in. If the last page then does not load, copy its address and paste it here.');
   }
   let output = '';
