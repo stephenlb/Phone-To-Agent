@@ -23,7 +23,7 @@ get_node() {
   case "$(uname -s)" in
     Darwin) os=darwin ;;
     Linux) os=linux ;;
-    *) fail "Phone to Agent needs macOS or Linux." ;;
+    *) fail "Phone to Agent needs macOS, Linux, or Windows." ;;
   esac
   case "$(uname -m)" in
     arm64 | aarch64) cpu=arm64 ;;
@@ -45,6 +45,10 @@ get_node() {
 }
 
 main() {
+  # Git Bash on Windows.
+  case "$(uname -s)" in
+    MINGW* | MSYS* | CYGWIN*) P2A_SITE="$site" exec powershell -NoProfile -ExecutionPolicy Bypass -Command "irm '$site/install.ps1' | iex" ;;
+  esac
   if [ -x "$home/node/bin/node" ]; then PATH="$home/node/bin:$PATH"; fi
   if ! has_node; then
     get_node

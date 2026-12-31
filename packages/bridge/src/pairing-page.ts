@@ -8,14 +8,16 @@ import { statSync } from 'node:fs';
 import { createServer } from 'node:http';
 // @ts-expect-error The package has no types for its QR code generator.
 import QRCode from 'qrcode-terminal/vendor/QRCode/index.js';
+import { isWindows } from './windows.ts';
 
 /** Whether a page can be shown on this computer. On a Mac that also works from an SSH session. */
 export function hasScreen(): boolean {
   if (process.platform === 'darwin') return statSync('/dev/console').uid === process.getuid!();
-  return !process.env.SSH_CONNECTION && Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+  return !process.env.SSH_CONNECTION && Boolean(isWindows || process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 }
 
 export function openInBrowser(url: string): boolean {
+  if (isWindows) return spawnSync('rundll32', ['url.dll,FileProtocolHandler', url], { stdio: 'ignore' }).status === 0;
   return spawnSync(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { stdio: 'ignore' }).status === 0;
 }
 
@@ -140,7 +142,7 @@ export async function servePairingPage(link: string, code: string, computer: str
 export function startDetached(command: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     const [program, ...args] = command as [string, ...string[]];
-    const child = spawn(program, args, { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = spawn(program, args, { detached: true, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     let text = '';
     child.on('error', reject);
     child.on('exit', () => reject(new Error('Could not show the pairing code.')));

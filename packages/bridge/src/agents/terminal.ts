@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { AgentConfig, Turn } from './index.ts';
+import { isWindows } from '../windows.ts';
 import { childEnv } from './process.ts';
 
 // A private tmux server, so the user's own sessions are never touched.
@@ -57,6 +58,7 @@ export function extractReply(before: string[], after: string[], prompt: string):
 }
 
 export async function runTerminalAgent(agent: AgentConfig, turn: Turn, idleMs = 8000): Promise<string> {
+  if (isWindows) throw new Error(`${agent.name} does not work on Windows, because it needs tmux.`);
   let session = turn.session;
   if (!session || spawnSync('tmux', ['-L', SOCKET, 'has-session', '-t', session]).status !== 0) {
     session = `s${randomBytes(6).toString('hex')}`;

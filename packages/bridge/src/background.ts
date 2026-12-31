@@ -1,9 +1,20 @@
-/** Runs the bridge in the background and at login: launchd on macOS, systemd on Linux. */
+/** Runs the bridge in the background and at login: launchd on macOS, systemd on Linux, and see windows.ts. */
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import {
+  addUsualFolders,
+  askSupervisor,
+  isInstalledOnWindows,
+  isWindows,
+  removeOnWindows,
+  setStartsAtLoginOnWindows,
+  startOnWindows,
+  startsAtLoginOnWindows,
+  stopOnWindows,
+} from './windows.ts';
 
 export interface Service {
   /** Command line that starts the bridge. */
@@ -25,6 +36,7 @@ function run(command: string, args: string[]): { ok: boolean; output: string } {
 }
 
 export function isBackgroundSupported(): boolean {
+  if (isWindows) return true;
   if (process.platform === 'darwin') return run('launchctl', ['print', domain()]).ok;
   // Some ways to log in do not set this.
   const runtime = `/run/user/${process.getuid!()}`;
@@ -32,7 +44,7 @@ export function isBackgroundSupported(): boolean {
   return process.platform === 'linux' && run('systemctl', ['--user', 'show-environment']).ok;
 }
 
-export const isBackgroundInstalled = () => existsSync(process.platform === 'darwin' ? plistFile() : unitFile());
+export const isBackgroundInstalled = () => (isWindows ? isInstalledOnWindows() : existsSync(process.platform === 'darwin' ? plistFile() : unitFile()));
 
 const xml = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
@@ -87,15 +99,20 @@ WantedBy=default.target
 const isMac = process.platform === 'darwin';
 const target = () => `${domain()}/${LABEL}`;
 
-export const isRunningInBackground = () =>
-  isMac ? run('launchctl', ['print', target()]).ok : run('systemctl', ['--user', 'is-active', UNIT]).ok;
+export async function isRunningInBackground(): Promise<boolean> {
+  if (isWindows) return (await askSupervisor()) !== undefined;
+  return isMac ? run('launchctl', ['print', target()]).ok : run('systemctl', ['--user', 'is-active', UNIT]).ok;
+}
 
-export const startsAtLogin = () =>
-  isMac
+export function startsAtLogin(): boolean {
+  if (isWindows) return startsAtLoginOnWindows();
+  return isMac
     ? !new RegExp(`"${LABEL}" => (disabled|true)`).test(run('launchctl', ['print-disabled', domain()]).output)
     : run('systemctl', ['--user', 'is-enabled', UNIT]).ok;
+}
 
 export function setStartsAtLogin(on: boolean): void {
+  if (isWindows) return setStartsAtLoginOnWindows(on);
   const result = isMac
     ? run('launchctl', [on ? 'enable' : 'disable', target()])
     : run('systemctl', ['--user', on ? 'enable' : 'disable', UNIT]);
@@ -103,13 +120,14 @@ export function setStartsAtLogin(on: boolean): void {
 }
 
 /** Writes the service file and starts the service, or restarts it. */
-export function startBackground(service: Service): void {
+export async function startBackground(service: Service): Promise<void> {
+  if (isWindows) return startOnWindows(service);
   const file = isMac ? plistFile() : unitFile();
   const isNew = !existsSync(file);
   mkdirSync(dirname(file), { recursive: true });
   if (isMac) {
     const atLogin = isNew || startsAtLogin();
-    stopBackground();
+    await stopBackground();
     writeFileSync(file, launchdPlist(service), { mode: 0o600 });
     run('launchctl', ['enable', target()]); // a disabled service cannot be started at all
     // launchd can need a moment to let go of a previous instance.
@@ -135,13 +153,15 @@ export function startBackground(service: Service): void {
 }
 
 /** Stops the service until the next login. */
-export function stopBackground(): void {
+export async function stopBackground(): Promise<void> {
+  if (isWindows) return stopOnWindows();
   if (isMac) run('launchctl', ['bootout', target()]);
   else run('systemctl', ['--user', 'stop', UNIT]);
 }
 
-export function removeBackground(): void {
-  stopBackground();
+export async function removeBackground(): Promise<void> {
+  if (isWindows) return removeOnWindows();
+  await stopBackground();
   if (isMac) {
     run('launchctl', ['enable', target()]); // forget the "autostart off" setting
     rmSync(plistFile(), { force: true });
@@ -157,6 +177,7 @@ export function removeBackground(): void {
  * need them, e.g. for API keys. Asks the shell rather than saving secrets to a file.
  */
 export function loadShellEnvironment(): void {
+  if (isWindows) return addUsualFolders(); // everything else is there already
   const shell = userInfo().shell || process.env.SHELL;
   if (!shell) return;
   const mark = randomUUID();

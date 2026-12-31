@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { isWindows } from '../windows.ts';
 import { childEnv } from './process.ts';
 
 export interface Pane {
@@ -16,6 +17,7 @@ function run(command: string, args: string[], input?: string): string | undefine
 }
 
 function sockets(): string[] {
+  if (isWindows) return []; // no tmux there
   const dir = join(process.env.TMUX_TMPDIR ?? '/tmp', `tmux-${process.getuid!()}`);
   try {
     return readdirSync(dir).map((name) => join(dir, name));
@@ -39,6 +41,7 @@ export function listPanes(): Map<string, Pane> {
 
 /** Undefined if the program is not in tmux, or is suspended: then the text would go to the shell. */
 export function findPane(pid: number, panes = listPanes()): Pane | undefined {
+  if (panes.size === 0) return undefined;
   const [state, tty] = (run('ps', ['-o', 'stat=,tty=', '-p', String(pid)]) ?? '').trim().split(/\s+/);
   return state?.includes('+') && tty ? panes.get(tty) : undefined;
 }

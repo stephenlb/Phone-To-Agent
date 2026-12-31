@@ -1,7 +1,7 @@
 /**
  * Builds the web app for GitHub Pages, together with the installer package:
  *   dist-web/                      the web app
- *   dist-web/install.sh            the installer
+ *   dist-web/install.sh, .ps1      the installers
  *   dist-web/phone-to-agent.tgz    what it installs
  */
 import { spawnSync } from 'node:child_process';
@@ -76,5 +76,5 @@ writeFileSync(join(staging, 'package.json'), JSON.stringify(published, null, 2))
 run('npm', ['pack', '--pack-destination', out], staging);
 const archive = readdirSync(out).find((name) => /^phone-to-agent-.*\.tgz$/.test(name));
 renameSync(join(out, archive), join(out, 'phone-to-agent.tgz'));
-copyFileSync(join(bridge, 'scripts', 'install.sh'), join(out, 'install.sh'));
+for (const name of ['install.sh', 'install.ps1']) copyFileSync(join(bridge, 'scripts', name), join(out, name));
 console.log(`\nDone: ${out}`);

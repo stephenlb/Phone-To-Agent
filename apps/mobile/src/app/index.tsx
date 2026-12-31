@@ -2,7 +2,7 @@ import { router, Stack, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Platform, Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { INSTALL_COMMAND } from '@phone-to-agent/protocol';
+import { INSTALL_COMMAND, INSTALL_COMMAND_WINDOWS } from '@phone-to-agent/protocol';
 import { AgentIcon } from '../components/agent-icon';
 import { Button } from '../components/button';
 import { Row } from '../components/row';
@@ -12,6 +12,11 @@ import { useAddToHomeScreen } from '../lib/home-screen';
 import { type Chat, chatActivity, createChat, deleteChat, dismissNotice, refreshComputer, removeComputer, useStore, watchSessions } from '../lib/store';
 import { useTheme } from '../lib/theme';
 
+const installCommands = [
+  { system: 'Mac or Linux, in a terminal', command: INSTALL_COMMAND },
+  { system: 'Windows, in PowerShell', command: INSTALL_COMMAND_WINDOWS },
+];
+const installMessage = installCommands.map(({ system, command }) => `${system}:\n${command}`).join('\n\n');
 const canShare = Platform.OS !== 'web' || (typeof navigator !== 'undefined' && 'share' in navigator);
 
 export default function Home() {
@@ -51,11 +56,16 @@ export default function Home() {
       <View style={styles.empty}>
         <Text style={[styles.emptyTitle, { color: theme.text }]}>Chat with the agents on your computer</Text>
         <Text style={[styles.emptyText, { color: theme.muted }]}>
-          Run this in a terminal on your computer, or give it to your coding agent there:
+          Run this on your computer, or give it to your coding agent there:
         </Text>
-        <Text selectable style={[styles.command, { color: theme.text, backgroundColor: theme.card }]}>{INSTALL_COMMAND}</Text>
+        {installCommands.map(({ system, command }) => (
+          <View key={system} style={styles.section}>
+            <Text style={[styles.sectionTitle, { color: theme.muted }]}>{system}</Text>
+            <Text selectable style={[styles.command, { color: theme.text, backgroundColor: theme.card }]}>{command}</Text>
+          </View>
+        ))}
         {canShare && (
-          <Button title="Send it to my computer" secondary onPress={() => void Share.share({ message: INSTALL_COMMAND }).catch(() => {})} />
+          <Button title="Send it to my computer" secondary onPress={() => void Share.share({ message: installMessage }).catch(() => {})} />
         )}
         <Text style={[styles.emptyText, { color: theme.muted }]}>Then scan the code that it shows.</Text>
         <Button title="Scan the code" onPress={() => router.push('/pair')} />

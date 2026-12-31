@@ -1,10 +1,18 @@
 /** Runs an agent CLI as a child process and streams its stdout. */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
+import { isWindows, killOnWindows, windowsCommandLine } from '../windows.ts';
 
 const running = new Set<ChildProcess>();
 
+/** How to start a program on this computer. */
+export const commandLine = (command: string, args: string[]) => (isWindows ? windowsCommandLine(command, args) : { command, args });
+
 function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (isWindows) {
+    if (child.pid && child.exitCode === null) killOnWindows(child.pid);
+    return;
+  }
   try {
     // Children lead their own process group, so this reaches the tools they started.
     process.kill(-child.pid!, signal);
@@ -45,10 +53,12 @@ export interface RunOptions {
 export function runProcess(options: RunOptions): Promise<{ code: number | null; stderr: string }> {
   return new Promise((resolve, reject) => {
     options.signal.throwIfAborted();
-    const child = spawn(options.command, options.args, {
+    const { command, args } = commandLine(options.command, options.args);
+    const child = spawn(command, args, {
       cwd: options.cwd,
       env: childEnv(options.env),
-      detached: true,
+      detached: !isWindows, // on Windows, this would open a window
+      windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     running.add(child);

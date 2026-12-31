@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { REPLAY_WINDOW_MS } from '@phone-to-agent/protocol';
 import type { AgentConfig } from './agents/index.ts';
+import { isWindows, removeAfterExit } from './windows.ts';
 
 export interface Config {
   /** This computer's agent name on Blocks. */
@@ -65,6 +66,10 @@ export class Store {
   removeAll(): void {
     for (const name of ['config.json', 'conversations.json', 'seen.json', 'bridge.log', 'bridge.sock', 'setup.log', 'setup.pid']) {
       rmSync(join(this.dir, name), { force: true });
+    }
+    if (isWindows) {
+      rmSync(join(this.dir, 'devices'), { recursive: true, force: true });
+      return removeAfterExit(['bin', 'app', 'node'].map((name) => join(this.dir, name)), this.dir);
     }
     for (const name of ['devices', 'bin', 'app', 'node']) rmSync(join(this.dir, name), { recursive: true, force: true });
     if (existsSync(this.dir) && readdirSync(this.dir).length === 0) rmdirSync(this.dir);
@@ -146,6 +151,14 @@ export class Store {
     chmodSync(this.dir, 0o700);
     const temporary = `${path}.${process.pid}.tmp`;
     writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-    renameSync(temporary, path);
+    for (let tries = 0; ; tries++) {
+      try {
+        return renameSync(temporary, path);
+      } catch (error) {
+        // Windows refuses while another program reads the file.
+        if (!isWindows || tries >= 20) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+      }
+    }
   }
 }

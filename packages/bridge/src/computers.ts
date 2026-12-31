@@ -46,7 +46,7 @@ export function joinOverSsh(destination: string, isAttended: boolean, request: J
   const site = (process.env.P2A_SITE ?? WEB_APP).replace(/\/$/, '');
   const [command, ...args] = sshCommand(destination, isAttended, site) as [string, ...string[]];
   return new Promise((resolve, reject) => {
-    const ssh = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const ssh = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: !isAttended });
     let result: JoinResult | undefined;
     let rest = '';
     const show = (line: string) => line.trim() && console.log(`  ${redact(line.trimEnd())}`);

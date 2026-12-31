@@ -1,7 +1,7 @@
 /** Connects the bridge to Blocks: registration and the task loop. */
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -10,6 +10,7 @@ import { RECEIVED } from '@phone-to-agent/protocol';
 import { chooseInBrowser } from './pairing-page.ts';
 import type { BridgeServer } from './server.ts';
 import type { Config } from './store.ts';
+import { findOnWindows, isWindows, killOnWindows, npxOnWindows, windowsCommandLine } from './windows.ts';
 
 // High, because chats that wait for an approval occupy a slot, and so does the answer.
 const CONCURRENCY = 32;
@@ -37,8 +38,23 @@ function agentCard(agentName: string): AgentCard {
 
 type SpawnOptions = Parameters<typeof spawnSync>[2];
 
+const blocksOnWindows = (args: string[]) =>
+  findOnWindows('blocks')
+    ? windowsCommandLine('blocks', args)
+    : { command: process.execPath, args: [npxOnWindows(), '--yes', '@blocks-network/cli', ...args] };
+
+function blocksLogin(args: string[]) {
+  if (isWindows) return blocksOnWindows(args);
+  const isInstalled = !spawnSync('blocks', ['--version']).error;
+  return isInstalled ? { command: 'blocks', args } : { command: 'npx', args: ['--yes', '@blocks-network/cli', ...args] };
+}
+
 /** Runs the Blocks CLI, through npx if it is not installed. */
 function blocks(args: string[], options: SpawnOptions) {
+  if (isWindows) {
+    const line = blocksOnWindows(args);
+    return spawnSync(line.command, line.args, { ...options, windowsHide: true });
+  }
   const result = spawnSync('blocks', args, options);
   if ((result.error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') return result;
   return spawnSync('npx', ['--yes', '@blocks-network/cli', ...args], options);
@@ -91,9 +107,8 @@ export function parseOrganizations(output: string): { number: string; name: stri
 }
 
 async function signInWithAnswers(args: string[], mode: SignInMode): Promise<boolean> {
-  const isInstalled = !spawnSync('blocks', ['--version']).error;
-  const [command, first] = isInstalled ? ['blocks', []] : ['npx', ['--yes', '@blocks-network/cli']];
-  const login = spawn(command as string, [...(first as string[]), ...args], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const line = blocksLogin(args);
+  const login = spawn(line.command, line.args, { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
   const controller = new AbortController();
   const { signal } = controller;
   const ended = new Promise<boolean>((resolve) => {
@@ -102,7 +117,20 @@ async function signInWithAnswers(args: string[], mode: SignInMode): Promise<bool
   }).finally(() => controller.abort());
   login.stdin.on('error', () => {});
   if (mode === 'terminal') {
-    console.log('Open the link below on any device and sign in. If the last page then does not load, copy its address and paste it here.');
+    console.log(`This computer has no browser to show. There are two ways to continue:
+
+A. If your phone is already paired with another computer, press Ctrl+C here, and run this on that computer instead.
+   There is no signing in and no code to scan:
+
+     ~/.phone-to-agent/bin/phone-to-agent add-computer ${userInfo().username}@${hostname()}
+
+   (or whatever address you use for ssh)
+
+B. Otherwise, sign in here:
+   1. Open the link below in the browser of your laptop or phone, and sign in.
+   2. The last page will NOT load. That is expected: its address starts with http://127.0.0.1
+   3. Copy that whole address from the address bar, paste it here, and press Enter.
+`);
   }
   let output = '';
   login.stdout.setEncoding('utf8').on('data', (text: string) => {
@@ -116,7 +144,8 @@ async function signInWithAnswers(args: string[], mode: SignInMode): Promise<bool
       .then((index) => login.stdin.write(`${organizations[index]!.number}\n`))
       .catch((error: Error) => {
         console.log(error.message);
-        login.kill();
+        if (isWindows && login.pid) killOnWindows(login.pid);
+        else login.kill();
       });
   });
   if (mode === 'browser') return ended;

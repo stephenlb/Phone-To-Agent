@@ -8,6 +8,8 @@ import { homedir } from 'node:os';
 import { basename, join, sep } from 'node:path';
 import type { HistoryItem, SessionInfo, SessionState } from '@phone-to-agent/protocol';
 import { type AgentConfig, describeInput } from './index.ts';
+import { commandLine } from './process.ts';
+import { isWindows } from '../windows.ts';
 import { findPane, listPanes, type Pane } from './panes.ts';
 
 const MAX_CLOSED = 20;
@@ -81,7 +83,10 @@ function readRecords(path: string, bytes: number, from: 'start' | 'end'): any[] 
 
 function run(command: string, args: string[]): Promise<string> {
   // A failure means that the program is missing or too old, so nothing is known to be running.
-  return new Promise((resolve) => execFile(command, args, { timeout: 5000, maxBuffer: 16 * 1024 * 1024 }, (_, stdout) => resolve(stdout)));
+  return new Promise((resolve) => {
+    const line = commandLine(command, args);
+    execFile(line.command, line.args, { timeout: 5000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (_, stdout) => resolve(stdout));
+  });
 }
 
 // ----------------------------------------------------------------- history
@@ -194,6 +199,7 @@ const codex: Source = {
   // Codex has no command for this, but keeps the files of open sessions open.
   running: async () => {
     const found = new Map<string, Running>();
+    if (isWindows) return found; // it cannot tell which files are open
     let pid: number | undefined;
     for (const line of (await run('lsof', ['-w', '-c', 'codex', '-Fpn'])).split('\n')) {
       if (line.startsWith('p')) pid = Number(line.slice(1));

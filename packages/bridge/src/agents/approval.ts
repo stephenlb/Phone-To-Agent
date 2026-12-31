@@ -14,7 +14,7 @@ const prefixLines = (prefix: string, text: unknown) =>
 
 export function describeApproval(tool: string, input: Record<string, unknown>): string {
   let detail: string;
-  if (tool === 'Bash' && typeof input.command === 'string') detail = input.command;
+  if ((tool === 'Bash' || tool === 'PowerShell') && typeof input.command === 'string') detail = input.command;
   else if (tool === 'Edit') {
     detail = `${input.file_path}\n\n${prefixLines('-', input.old_string)}\n${prefixLines('+', input.new_string)}`;
     if (input.replace_all) detail += '\n\n(every occurrence)';

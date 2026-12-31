@@ -31,6 +31,7 @@ import { hasScreen, openInBrowser, servePairingPage, startDetached } from './pai
 import { BridgeServer } from './server.ts';
 import { installSkill, removeSkill } from './skill.ts';
 import { Store } from './store.ts';
+import { commandLineOf, detachSupervisor, isWindows, killOnWindows, supervise } from './windows.ts';
 
 const HELP = `Phone to Agent: reach the agents on this computer from your phone.
 
@@ -91,12 +92,27 @@ async function setUp(computerName = hostname().replace(/\.local$/, '')): Promise
   store.writeConfig({ agentName, apiKey, computerName, agents: [] });
 }
 
-const wrapperFile = () => join(store.dir, 'bin', 'phone-to-agent');
+const wrapperFile = () => join(store.dir, 'bin', isWindows ? 'phone-to-agent.cmd' : 'phone-to-agent');
+
+/** The command as users and agents have to type it. On Windows, this form works in PowerShell and in Git Bash. */
+function wrapperCommand(): string {
+  if (!isWindows) return wrapperFile();
+  const path = wrapperFile().replaceAll('\\', '/');
+  return path.includes(' ') ? `& "${path}"` : path;
+}
 
 /** A command that works from anywhere, also without npm's folder in the PATH. */
 function writeWrapper(): void {
-  const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
   mkdirSync(join(store.dir, 'bin'), { recursive: true, mode: 0o700 });
+  if (isWindows) {
+    const quote = (text: string) => `"${text.replaceAll('%', '%%')}"`;
+    const command = [process.execPath, realpathSync(process.argv[1]!)].map(quote).join(' ');
+    // Without this, cmd.exe misreads names with letters such as "é".
+    const encoding = /^[ -~]*$/.test(command + store.dir) ? '' : '@chcp 65001 >nul\r\n';
+    writeFileSync(wrapperFile(), `${encoding}@set ${quote(`P2A_HOME=${store.dir}`)} & ${command} %*\r\n`);
+    return;
+  }
+  const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
   const command = [process.execPath, realpathSync(process.argv[1]!)].map(quote).join(' ');
   writeFileSync(wrapperFile(), `#!/bin/sh\nP2A_HOME=${quote(store.dir)} exec ${command} "$@"\n`, { mode: 0o700 });
 }
@@ -119,6 +135,7 @@ async function goOnline(): Promise<(() => void) | undefined> {
   };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
+  if (process.send) process.on('message', stop).on('disconnect', stop); // the supervisor on Windows
   disconnect = await connect(config, new BridgeServer(store, () => findAgents(store)));
   instance.setStatus('online');
   console.log(`${config.computerName} is online.`);
@@ -139,6 +156,7 @@ function findSetup(): number | undefined {
   if (!existsSync(setupPid())) return undefined;
   const pid = Number(readFileSync(setupPid(), 'utf8'));
   // Another program may have the same id by now.
+  if (isWindows) return commandLineOf(pid).includes(IN_BACKGROUND) ? pid : undefined;
   const { stdout } = spawnSync('ps', ['-ww', '-p', String(pid), '-o', 'command='], { encoding: 'utf8' });
   return stdout?.includes(IN_BACKGROUND) ? pid : undefined;
 }
@@ -152,13 +170,13 @@ const readSetupLog = () => redact(readFileSync(setupLog(), 'utf8')).trim();
 async function installUnattended(): Promise<void> {
   if (!hasScreen()) {
     console.log('This computer has no screen to sign in on. The user has to do one thing: run this in a terminal of their own,');
-    console.log(`and follow it. It ends with a QR code to scan with the phone.\n\n  ${wrapperFile()} install`);
+    console.log(`and follow it. It ends with a QR code to scan with the phone.\n\n  ${wrapperCommand()} install`);
     return;
   }
   if (!findSetup()) {
     const log = openSync(setupLog(), 'w', 0o600);
     const args = [process.argv[1]!, 'install', IN_BACKGROUND];
-    const child = spawn(process.execPath, args, { detached: true, stdio: ['ignore', log, log] });
+    const child = spawn(process.execPath, args, { detached: true, windowsHide: true, stdio: ['ignore', log, log] });
     child.unref();
     writeFileSync(setupPid(), String(child.pid), { mode: 0o600 });
   }
@@ -174,9 +192,9 @@ async function installUnattended(): Promise<void> {
   2. Then a QR code appears there. Scan it with the phone's camera.
 ${link ? `\nIf no window opened, this link does the same, in a browser on this computer:\n${link}\n` : ''}
 If the user is not at this computer, they can instead run this in a terminal of their own:
-  ${wrapperFile()} install
+  ${wrapperCommand()} install
 
-If the user says that it did not work, look at: ${wrapperFile()} status`);
+If the user says that it did not work, look at: ${wrapperCommand()} status`);
 }
 
 /** Does whatever is still missing, so it can be repeated, e.g. after an update. */
@@ -185,7 +203,8 @@ async function install(): Promise<void> {
   if (!store.hasConfig()) {
     if (!isAttended && !process.env.BLOCKS_API_KEY && !rest.includes(IN_BACKGROUND)) return installUnattended();
     const waiting = isAttended ? findSetup() : undefined;
-    if (waiting) process.kill(-waiting); // with the sign-in it started, which this one replaces
+    if (waiting && isWindows) killOnWindows(waiting);
+    else if (waiting) process.kill(-waiting); // with the sign-in it started, which this one replaces
     await setUp();
   }
   findAgents(store);
@@ -194,28 +213,28 @@ async function install(): Promise<void> {
   const isPaired = store.listDevices().some((device) => device.pairedAt);
 
   if (!isBackgroundSupported()) {
-    console.log('It cannot run in the background here, so it runs in this terminal. That needs macOS, or Linux with systemd.');
+    console.log('It cannot run in the background here, so it runs in this terminal. That needs macOS, Windows, or Linux with systemd.');
     if (!(await readStatus(store.dir))) await goOnline();
     if (!isPaired) await pair(isAtScreen());
     console.log('Keep this terminal open. Press Ctrl+C to go offline.');
     return;
   }
   await start();
-  installSkill(wrapperFile());
+  installSkill(wrapperCommand());
   if (!isPaired) await pair(isAtScreen());
-  console.log(`\nInstalled. To manage it, use: ${wrapperFile()} help`);
+  console.log(`\nInstalled. To manage it, use: ${wrapperCommand()} help`);
 }
 
 async function start(): Promise<void> {
   store.readConfig();
-  if (!isBackgroundSupported()) throw new Error('This needs macOS, or Linux with systemd. Use "run" with your own service manager.');
-  if (!isRunningInBackground() && (await readStatus(store.dir))) {
+  if (!isBackgroundSupported()) throw new Error('This needs macOS, Windows, or Linux with systemd. Use "run" with your own service manager.');
+  if (!(await isRunningInBackground()) && (await readStatus(store.dir))) {
     throw new Error('It is running in a terminal. Stop it there with Ctrl+C first.');
   }
   writeWrapper();
   console.log('Starting in the background...');
   const command = [process.execPath, realpathSync(process.argv[1]!), 'run', '--background'];
-  startBackground({ command, path: process.env.PATH ?? '', home: store.dir, log: logFile() });
+  await startBackground({ command, path: process.env.PATH ?? '', home: store.dir, log: logFile() });
   for (let i = 0; i < 60; i++) {
     await sleep(500);
     if ((await readStatus(store.dir)) === 'online') {
@@ -231,7 +250,7 @@ const logFile = () => join(store.dir, 'bridge.log');
 
 async function stop(): Promise<void> {
   const wasRunning = await readStatus(store.dir);
-  stopBackground();
+  await stopBackground();
   for (let i = 0; i < 20 && (await readStatus(store.dir)); i++) await sleep(250);
   if (await readStatus(store.dir)) throw new Error('It is running in a terminal. Stop it there with Ctrl+C.');
   const again = isBackgroundInstalled() && startsAtLogin() ? ' It starts again at the next login; to prevent that: autostart off' : '';
@@ -253,7 +272,7 @@ async function uninstall(): Promise<void> {
     prompt.close();
     if (!/^y/i.test(answer.trim())) return;
   }
-  removeBackground();
+  await removeBackground();
   for (let i = 0; i < 20 && (await readStatus(store.dir)); i++) await sleep(250);
   if (await readStatus(store.dir)) throw new Error('It is running in a terminal. Stop it there with Ctrl+C first.');
   if (store.hasConfig()) {
@@ -280,7 +299,7 @@ async function status(): Promise<void> {
   }
   const { computerName, agents } = store.readConfig();
   const state = (await readStatus(store.dir)) ?? 'offline';
-  const isInBackground = isBackgroundInstalled() && isRunningInBackground();
+  const isInBackground = isBackgroundInstalled() && (await isRunningInBackground());
   const atLogin = isBackgroundInstalled() && startsAtLogin();
   const phones = store.listDevices().filter((device) => device.pairedAt);
   if (rest.includes('--json')) {
@@ -343,11 +362,11 @@ async function pair(onPage = false): Promise<void> {
   if (!isAttended) {
     // Probably a coding agent. What is printed here would go to its model provider.
     if (!hasScreen()) {
-      console.log(`There is no screen here to show the code on. Ask the user to run this in a terminal of their own:\n\n  ${wrapperFile()} pair`);
+      console.log(`There is no screen here to show the code on. Ask the user to run this in a terminal of their own:\n\n  ${wrapperCommand()} pair`);
       return;
     }
     const url = await startDetached([process.execPath, process.argv[1]!, 'pairing-page']);
-    if (!openInBrowser(url)) throw new Error(`Could not open the browser. Ask the user to run this in a terminal: ${wrapperFile()} pair`);
+    if (!openInBrowser(url)) throw new Error(`Could not open the browser. Ask the user to run this in a terminal: ${wrapperCommand()} pair`);
     console.log('A page with a QR code has opened on this computer. Tell the user to scan it with the phone camera within 10 minutes.');
     console.log('To check whether it worked: phone-to-agent devices');
     return;
@@ -427,7 +446,7 @@ async function joinAccount(): Promise<void> {
   delete process.env.BLOCKS_API_KEY;
   findAgents(store);
   await start();
-  installSkill(wrapperFile());
+  installSkill(wrapperCommand());
   const { agents, computerName } = store.readConfig();
   const codes = Array.from({ length: Math.min(request.phones, 50) }, () => createCode(INVITATION_DAYS * 24 * 60).code);
   answer({ computerName, codes, agents: agents.map((agent) => agent.name) });
@@ -526,6 +545,8 @@ const commands: Record<string, () => void | Promise<void>> = {
   agents: listAgents,
   add: () => add(rest),
   remove: () => remove(rest[0]),
+  // Runs the bridge on Windows. Not for users.
+  supervise: () => (rest.includes('--detach') ? detachSupervisor() : supervise()),
   help: () => console.log(HELP),
 };
 
