@@ -37,9 +37,16 @@ const page = join(out, 'index.html');
 const html = readFileSync(page, 'utf8');
 const { expo } = JSON.parse(readFileSync(join(app, 'app.json'), 'utf8'));
 const base = `${expo.experiments.baseUrl}/`;
+// The same as "background" in src/lib/theme.ts. Android also colors its bars at the top and bottom with it.
+const light = '#ffffff';
+const dark = '#0e1013';
 const head = `<head>
 <meta http-equiv="Content-Security-Policy" content="${policy}">
 <meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="${light}" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="${dark}" media="(prefers-color-scheme: dark)">
+<style>html, body { background: ${light} } @media (prefers-color-scheme: dark) { html, body { background: ${dark} } }</style>
 <link rel="manifest" href="${base}manifest.json">
 <link rel="apple-touch-icon" href="${base}icon.png">`;
 if (!html.includes('<head>')) throw new Error('Unexpected index.html');
@@ -54,8 +61,9 @@ const manifest = {
   start_url: base,
   scope: base,
   display: 'standalone',
-  background_color: '#ffffff',
-  theme_color: '#ffffff',
+  // It cannot follow the theme. The page does, once it is open.
+  background_color: dark,
+  theme_color: dark,
   icons: [{ src: `${base}icon.png`, sizes: '1024x1024', type: 'image/png' }],
 };
 writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2));
