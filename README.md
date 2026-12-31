@@ -18,14 +18,20 @@ Install Phone to Agent on this computer, so that I can reach my coding agents fr
 Follow the guide at https://raw.githubusercontent.com/stephenlb/Phone-To-Agent/main/INSTALL.md
 ```
 
-It asks you to sign in to Blocks.ai (free), then starts a background service that also starts when you log in.
+**2. Sign in to Blocks.ai (free)** in the browser window that opens.
 
-**2. Scan the QR code it shows with your phone's camera.** This opens the web app and pairs your phone.
+**3. Scan the QR code that appears** with your phone's camera. This opens the web app and pairs your phone.
+
+That is all. It runs in the background, and starts when you log in.
 
 Repeat on every computer; your phone shows them all. Later, just ask your agent: "stop Phone to Agent",
 "pair another phone", "add my website project to Phone to Agent", or "uninstall Phone to Agent".
 
-To install without an agent, run the two commands in [INSTALL.md](INSTALL.md#install).
+To install without an agent, e.g. on a server without a screen, run this in a terminal. It shows the QR code there:
+
+```bash
+curl -fsSL https://stephenlb.github.io/Phone-To-Agent/install.sh | sh
+```
 
 ## Sessions that are already running
 

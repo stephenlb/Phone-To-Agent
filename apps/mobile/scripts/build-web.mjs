@@ -1,10 +1,12 @@
 /**
  * Builds the web app for GitHub Pages, together with the installer package:
  *   dist-web/                      the web app
- *   dist-web/phone-to-agent.tgz    what computers install
+ *   dist-web/install.sh            the installer
+ *   dist-web/phone-to-agent.tgz    what it installs
  */
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const app = join(import.meta.dirname, '..');
@@ -40,7 +42,16 @@ writeFileSync(join(out, '.nojekyll'), ''); // or it leaves out the folder "_expo
 // Browser code from the Blocks SDK is part of the bundle; its license has to come with it.
 copyFileSync(join(root, 'node_modules', '@blocks-network', 'sdk', 'LICENSE'), join(out, 'blocks-sdk-license.txt'));
 
-run('npm', ['pack', '--pack-destination', out], join(root, 'packages', 'bridge'));
+// Computers get the built program only, without the tools that build it.
+const bridge = join(root, 'packages', 'bridge');
+run('npm', ['run', '--silent', 'prepare'], bridge);
+const { devDependencies, scripts, ...published } = JSON.parse(readFileSync(join(bridge, 'package.json'), 'utf8'));
+const staging = mkdtempSync(join(tmpdir(), 'phone-to-agent-'));
+mkdirSync(join(staging, 'dist'));
+copyFileSync(join(bridge, 'dist', 'cli.js'), join(staging, 'dist', 'cli.js'));
+writeFileSync(join(staging, 'package.json'), JSON.stringify(published, null, 2));
+run('npm', ['pack', '--pack-destination', out], staging);
 const archive = readdirSync(out).find((name) => /^phone-to-agent-.*\.tgz$/.test(name));
 renameSync(join(out, archive), join(out, 'phone-to-agent.tgz'));
+copyFileSync(join(bridge, 'scripts', 'install.sh'), join(out, 'install.sh'));
 console.log(`\nDone: ${out}`);

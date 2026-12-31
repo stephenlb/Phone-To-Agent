@@ -3,48 +3,38 @@
 You are reading this because a user asked you to install Phone to Agent on their computer. It is a background service
 that lets the user reach the coding agents on this computer from their phone. Messages are end-to-end encrypted.
 
-## Before you start
-
-Tell the user in a sentence or two what will happen, and get their OK if they have not given it:
-
-- It installs into `~/.phone-to-agent`, and runs in the background from login on. No administrator rights are needed.
-- A paired phone can chat with the agents on this computer, read their past sessions, and type into open ones.
-- It needs a free Blocks.ai account, which carries the encrypted messages. A browser window opens for signing in.
-
-It needs macOS, or Linux with systemd, and Node.js 22.18 or later (`node --version`). If Node.js is missing or too old,
-ask the user how they would like to install it.
+The user only has to sign in and scan a QR code. Do the rest without asking: their request to install it is their OK.
 
 ## Install
 
 ```bash
-npm install --prefix ~/.phone-to-agent/app --no-audit --no-fund https://stephenlb.github.io/Phone-To-Agent/phone-to-agent.tgz
-~/.phone-to-agent/app/node_modules/.bin/phone-to-agent install
+curl -fsSL https://stephenlb.github.io/Phone-To-Agent/install.sh | sh
 ```
 
-The second command waits for the user to sign in, so give it up to 10 minutes. It can be repeated safely.
+This takes a minute or two. It installs into `~/.phone-to-agent` without administrator rights, brings its own Node.js if
+there is none, and opens a browser window for the user to sign in to Blocks.ai, which carries the encrypted messages.
 
-- **It says that there is no screen**, e.g. over SSH: ask the user to run the command it prints in a terminal of their own.
-- **Do not ask for a Blocks API key in the chat**, and do not read or print pairing codes. Both would end up in this
-  conversation, and they give access to the user's computer.
+Then **tell the user what the command says they should do, and finish**. Do not wait or check: after the sign-in, the
+installation completes by itself and shows the QR code.
 
-## Pair the phone
+- **Do not ask for a Blocks API key**, and do not read or print pairing codes. Both would end up in this conversation, and
+  they give access to the user's computer.
+- The command can be repeated safely. Repeating it is also how to update.
 
-At the end, a page with a QR code opens on the computer. Tell the user to scan it with the camera of their phone within
-10 minutes. That opens the web app and pairs it. For a new code, run `~/.phone-to-agent/bin/phone-to-agent pair`.
-
-## Check
+## If the user says that it did not work
 
 ```bash
-~/.phone-to-agent/bin/phone-to-agent status
+~/.phone-to-agent/bin/phone-to-agent status    # what is it waiting for?
+~/.phone-to-agent/bin/phone-to-agent logs      # what went wrong?
+~/.phone-to-agent/bin/phone-to-agent pair      # shows a new QR code
 ```
-
-It should say that the computer is online, and list the agents it found and the paired phone. If something is wrong, look at
-`~/.phone-to-agent/bin/phone-to-agent logs`.
 
 ## Afterwards
 
-Tell the user that they can ask you to stop, start, or uninstall it, to pair another phone, or to add a project. A skill
-named `phone-to-agent` was added for Claude Code and Codex. For all commands: `~/.phone-to-agent/bin/phone-to-agent help`.
+The user can ask you to stop, start, or uninstall it, to pair another phone, or to add a project. The installation adds a
+skill named `phone-to-agent` for Claude Code and Codex. For all commands: `~/.phone-to-agent/bin/phone-to-agent help`.
 
-To update, run both install commands again. To uninstall, once the user has confirmed:
-`~/.phone-to-agent/bin/phone-to-agent uninstall --yes`.
+To uninstall, once the user has confirmed: `~/.phone-to-agent/bin/phone-to-agent uninstall --yes`.
+
+It starts at login, and needs macOS, or Linux with systemd. A paired phone can chat with the agents on this computer, read
+their past sessions, and type into open ones.

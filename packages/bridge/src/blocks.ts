@@ -1,8 +1,9 @@
 /** Connects the bridge to Blocks: registration and the task loop. */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { AgentCard, AgentInstanceHandle } from '@blocks-network/sdk';
 import { RECEIVED } from '@phone-to-agent/protocol';
@@ -51,14 +52,18 @@ function withTemporaryFolder<T>(use: (dir: string) => T): T {
   }
 }
 
-/** Signs in to Blocks in the browser and returns a new API key. */
-export function signIn(): string {
-  return withTemporaryFolder((dir) => {
+/**
+ * Signs in to Blocks in the browser and returns a new API key. With `isRemote`, the browser may be
+ * on another device. Its last page then does not load, so the user copies its address over instead.
+ */
+export async function signIn(isRemote: boolean): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), 'phone-to-agent-'));
+  try {
     // Signing in changes the active profile of the Blocks CLI. Put it back afterwards.
     const profiles = blocks(['profile', 'list'], { encoding: 'utf8' });
     const active = /^\* (\S+)/m.exec(String(profiles.stdout))?.[1];
     const args = ['login', '--network', '--profile', 'phone-to-agent', '--write-env', '--dir', dir];
-    const result = blocks(args, { stdio: 'inherit' });
+    const isDone = isRemote ? await signInRemotely(args) : blocks(args, { stdio: 'inherit' }).status === 0;
     if (active) blocks(['profile', 'use', active], { stdio: 'ignore' });
     let env = '';
     try {
@@ -67,14 +72,37 @@ export function signIn(): string {
       // No file: signing in did not finish.
     }
     const apiKey = /^BLOCKS_API_KEY=["']?(bk_\w+)/m.exec(env)?.[1];
-    if (result.status !== 0 || !apiKey) {
-      throw new Error(
-        'Could not sign in to Blocks. Try again, or create a key at https://app.blocks.ai/manage/api-keys\n' +
-          'and run this command with BLOCKS_API_KEY set.',
-      );
-    }
+    if (!isDone || !apiKey) throw new Error('Signing in to Blocks did not finish. Run the same command to try again.');
     return apiKey;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function signInRemotely(args: string[]): Promise<boolean> {
+  const [command, first] = spawnSync('blocks', ['--version']).error ? ['npx', ['--yes', '@blocks-network/cli']] as const : ['blocks', []] as const;
+  const login = spawn(command, [...first, ...args], { stdio: ['ignore', 'inherit', 'inherit'] });
+  const ended = new Promise<boolean>((resolve) => {
+    login.on('error', () => resolve(false));
+    login.on('exit', (code) => resolve(code === 0));
   });
+  const controller = new AbortController();
+  void ended.then(() => controller.abort());
+  const prompt = createInterface({ input: process.stdin, output: process.stdout });
+  console.log('Open the link below on any device and sign in. If the last page then does not load, copy its address and paste it here.');
+  try {
+    while (!controller.signal.aborted) {
+      const address = (await prompt.question('', { signal: controller.signal })).trim();
+      if (!address) continue;
+      if (/^http:\/\/(127\.0\.0\.1|localhost):\d+\/callback\?\S+$/.test(address)) await fetch(address).catch(() => {});
+      else console.log('That is not the right address. It starts with http://127.0.0.1');
+    }
+  } catch {
+    // Signed in, or gave up.
+  } finally {
+    prompt.close();
+  }
+  return ended;
 }
 
 /** Removes the bridge from the user's Blocks account. */

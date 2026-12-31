@@ -1,8 +1,9 @@
 #!/usr/bin/env node
+import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
@@ -60,25 +61,22 @@ Examples:
   phone-to-agent add custom --id echo --name Echo -- node ./my-agent.js
 `;
 
+// Node.js may be a private copy, and npm and npx are next to it.
+process.env.PATH = [process.env.PATH, dirname(process.execPath)].filter(Boolean).join(delimiter);
+
 const PAIRING_MINUTES = 10;
 const store = new Store();
 
-const isAttended = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+// Coding agents may run commands in a terminal too. They must not see pairing codes.
+const isAgent = Boolean(process.env.CLAUDECODE || process.env.CODEX_THREAD_ID || process.env.CODEX_CI);
+const isAttended = Boolean(process.stdin.isTTY && process.stdout.isTTY) && !isAgent;
 
-function setUp(): void {
+async function setUp(): Promise<void> {
   let apiKey = process.env.BLOCKS_API_KEY?.trim();
   if (apiKey && !apiKey.startsWith('bk_')) throw new Error('BLOCKS_API_KEY is not a Blocks API key. They start with "bk_".');
   if (!apiKey) {
-    if (!isAttended && !hasScreen()) {
-      throw new Error(
-        'This needs the user: a free Blocks.ai account connects the phone, and there is no screen here to sign in.\n' +
-          `Ask the user to run this in a terminal of their own:\n\n  ${wrapperFile()} install\n\n` +
-          'On a server without a browser, they can create a key at https://app.blocks.ai/manage/api-keys\n' +
-          'and set BLOCKS_API_KEY for that command.',
-      );
-    }
-    console.log('Your phone reaches this computer through Blocks.ai. Sign in or create a free account in the browser window.\n');
-    apiKey = signIn();
+    console.log('Sign in to Blocks.ai in your browser, or create a free account. It carries the encrypted messages to your phone.\n');
+    apiKey = await signIn(isAttended && (Boolean(process.env.SSH_CONNECTION) || !hasScreen()));
   }
   const agentName = `p2a_${nodeRandomBytes(8).toString('hex')}`;
   console.log('Setting up this computer...');
@@ -125,10 +123,63 @@ async function run(): Promise<void> {
   if (!(await goOnline())) throw new Error('Already running. See: phone-to-agent status');
 }
 
+const setupLog = () => join(store.dir, 'setup.log');
+const setupPid = () => join(store.dir, 'setup.pid');
+const IN_BACKGROUND = '--in-background';
+
+/** The process that waits for the user to sign in. */
+function findSetup(): number | undefined {
+  if (!existsSync(setupPid())) return undefined;
+  const pid = Number(readFileSync(setupPid(), 'utf8'));
+  // Another program may have the same id by now.
+  const { stdout } = spawnSync('ps', ['-ww', '-p', String(pid), '-o', 'command='], { encoding: 'utf8' });
+  return stdout?.includes(IN_BACKGROUND) ? pid : undefined;
+}
+
+const readSetupLog = () => readFileSync(setupLog(), 'utf8').replace(/bk_\w+/g, 'bk_***').trim();
+
+/**
+ * For coding agents: signing in takes longer than their commands may run, and they cannot talk to
+ * the user meanwhile. So this returns once the browser is open, and the rest goes on by itself.
+ */
+async function installUnattended(): Promise<void> {
+  if (!hasScreen()) {
+    console.log('This computer has no screen to sign in on. The user has to do one thing: run this in a terminal of their own,');
+    console.log(`and follow it. It ends with a QR code to scan with the phone.\n\n  ${wrapperFile()} install`);
+    return;
+  }
+  if (!findSetup()) {
+    const log = openSync(setupLog(), 'w', 0o600);
+    const args = [process.argv[1]!, 'install', IN_BACKGROUND];
+    const child = spawn(process.execPath, args, { detached: true, stdio: ['ignore', log, log] });
+    child.unref();
+    writeFileSync(setupPid(), String(child.pid), { mode: 0o600 });
+  }
+  // Up to 90 seconds, because the sign-in program may have to be downloaded first.
+  const findLink = () => /https:\/\/\S+(?=\s)/.exec(readSetupLog())?.[0];
+  for (let i = 0; i < 180 && findSetup() && !findLink(); i++) await sleep(500);
+  if (!findSetup() && !store.hasConfig()) throw new Error(readSetupLog());
+  const link = findLink();
+  console.log(`Almost done. Tell the user these two steps. Nothing else is needed, and there is nothing to wait for:
+
+  1. Sign in to Blocks.ai in the browser window that just opened on this computer. An account is free.
+  2. Then a QR code appears there. Scan it with the phone's camera.
+${link ? `\nIf no window opened, this link does the same, in a browser on this computer:\n${link}\n` : ''}
+If the user is not at this computer, they can instead run this in a terminal of their own:
+  ${wrapperFile()} install
+
+If the user says that it did not work, look at: ${wrapperFile()} status`);
+}
+
 /** Does whatever is still missing, so it can be repeated, e.g. after an update. */
 async function install(): Promise<void> {
   writeWrapper();
-  if (!store.hasConfig()) setUp();
+  if (!store.hasConfig()) {
+    if (!isAttended && !process.env.BLOCKS_API_KEY && !rest.includes(IN_BACKGROUND)) return installUnattended();
+    const waiting = isAttended ? findSetup() : undefined;
+    if (waiting) process.kill(-waiting); // with the sign-in it started, which this one replaces
+    await setUp();
+  }
   findAgents(store);
   const { agents } = store.readConfig();
   console.log(`Agents found: ${agents.map((agent) => agent.name).join(', ') || 'none yet. They appear once they are installed'}.`);
@@ -143,10 +194,7 @@ async function install(): Promise<void> {
   }
   await start();
   installSkill(wrapperFile());
-  if (!isPaired && !isAttended && !hasScreen()) {
-    console.log('\nNo phone is paired yet, and there is no screen to show the code on.');
-    console.log(`Ask the user to run this in a terminal of their own:\n\n  ${wrapperFile()} pair`);
-  } else if (!isPaired) await pair();
+  if (!isPaired) await pair();
   console.log(`\nInstalled. To manage it, use: ${wrapperFile()} help`);
 }
 
@@ -213,8 +261,13 @@ async function uninstall(): Promise<void> {
 
 async function status(): Promise<void> {
   if (!store.hasConfig()) {
-    if (rest.includes('--json')) console.log(JSON.stringify({ installed: false }));
-    else console.log('Not installed. Run: phone-to-agent install');
+    const isWaiting = Boolean(findSetup());
+    if (rest.includes('--json')) console.log(JSON.stringify({ installed: false, waitingForSignIn: isWaiting }));
+    else if (isWaiting) console.log('Waiting for the user to sign in to Blocks.ai in the browser on this computer.');
+    else {
+      if (existsSync(setupLog())) console.log(`${readSetupLog()}\n`);
+      console.log('Not set up. Run: phone-to-agent install');
+    }
     return;
   }
   const { computerName, agents } = store.readConfig();
@@ -277,11 +330,12 @@ async function pair(): Promise<void> {
   if (!isAttended) {
     // Probably a coding agent. What is printed here would go to its model provider.
     if (!hasScreen()) {
-      throw new Error(`There is no screen to show the pairing code on. Ask the user to run this in a terminal of their own:\n\n  ${wrapperFile()} pair`);
+      console.log(`There is no screen here to show the code on. Ask the user to run this in a terminal of their own:\n\n  ${wrapperFile()} pair`);
+      return;
     }
     const url = await startDetached([process.execPath, process.argv[1]!, 'pairing-page']);
     if (!openInBrowser(url)) throw new Error(`Could not open the browser. Ask the user to run this in a terminal: ${wrapperFile()} pair`);
-    console.log('A page with a QR code has opened on this computer. The user scans it with the phone camera within 10 minutes.');
+    console.log('A page with a QR code has opened on this computer. Tell the user to scan it with the phone camera within 10 minutes.');
     console.log('To check whether it worked: phone-to-agent devices');
     return;
   }

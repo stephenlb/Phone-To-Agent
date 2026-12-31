@@ -55,10 +55,10 @@ export class Store {
 
   /** Deletes what this program stored, and nothing else that may be in the folder. */
   removeAll(): void {
-    for (const name of ['config.json', 'conversations.json', 'seen.json', 'bridge.log', 'bridge.sock']) {
+    for (const name of ['config.json', 'conversations.json', 'seen.json', 'bridge.log', 'bridge.sock', 'setup.log', 'setup.pid']) {
       rmSync(join(this.dir, name), { force: true });
     }
-    for (const name of ['devices', 'bin', 'app']) rmSync(join(this.dir, name), { recursive: true, force: true });
+    for (const name of ['devices', 'bin', 'app', 'node']) rmSync(join(this.dir, name), { recursive: true, force: true });
     if (existsSync(this.dir) && readdirSync(this.dir).length === 0) rmdirSync(this.dir);
   }
 

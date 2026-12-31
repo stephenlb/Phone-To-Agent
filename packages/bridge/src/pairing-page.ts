@@ -4,13 +4,15 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { statSync } from 'node:fs';
 import { createServer } from 'node:http';
 // @ts-expect-error The package has no types for its QR code generator.
 import QRCode from 'qrcode-terminal/vendor/QRCode/index.js';
 
+/** Whether a page can be shown on this computer. On a Mac that also works from an SSH session. */
 export function hasScreen(): boolean {
-  if (process.env.SSH_CONNECTION) return false;
-  return process.platform === 'darwin' || Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+  if (process.platform === 'darwin') return statSync('/dev/console').uid === process.getuid!();
+  return !process.env.SSH_CONNECTION && Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 }
 
 export function openInBrowser(url: string): boolean {
