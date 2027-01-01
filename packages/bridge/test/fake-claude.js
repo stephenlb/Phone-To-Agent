@@ -37,6 +37,8 @@ if (args.includes('--fail')) {
     const answer = await askFor('Bash', input);
     say(`${answer.request_id} ${JSON.stringify(answer.response)}`);
     if (answer.response.behavior === 'deny') denials.push({ tool_name: 'Bash', tool_use_id: 't-r1' });
+  } else if (text === 'flags') {
+    say(args.slice(required.split(' ').length).join(' ') || 'none');
   } else if (text === 'question') {
     say((await askFor('AskUserQuestion', { questions: [] })).response.message);
   } else if (text === 'withdraw') {

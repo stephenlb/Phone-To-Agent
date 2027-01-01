@@ -56,7 +56,7 @@ const HELP = `Phone to Agent: reach the agents on this computer from your phone.
       --cwd <folder>    Folder the agent works in (default: current folder)
       --id <id>         Short unique id (default: the type)
       --name <name>     Name shown on the phone
-      --no-approvals    claude only: refuse what needs permission instead of asking on the phone
+      --no-approvals    claude only: no auto mode, and refuse what needs permission instead of asking
       --jsonl           custom only: the command prints JSON lines
   phone-to-agent remove <id>          Remove an agent
 

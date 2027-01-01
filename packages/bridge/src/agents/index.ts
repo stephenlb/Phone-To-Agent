@@ -115,11 +115,16 @@ async function runJsonAgent(
   return reply.text;
 }
 
+/** Flags that choose how Claude decides about permissions. */
+const PERMISSION_FLAG = /^--(permission-mode(=|$)|dangerously-skip-permissions$)/;
+
 const claude: Adapter = (agent, turn) => {
   const reply = new Reply(turn);
   // Streaming input keeps stdin open, so that Claude can ask for permission and wait for the answer.
   const args = ['-p', '--output-format', 'stream-json', '--input-format', 'stream-json', '--verbose'];
   args.push('--include-partial-messages', '--permission-prompt-tool', 'stdio', ...(agent.args ?? []));
+  // In auto mode, Claude only asks about what looks risky. Not with --no-approvals, which promises to refuse instead.
+  if (agent.approvals !== false && !agent.args?.some((arg) => PERMISSION_FLAG.test(arg))) args.push('--permission-mode', 'auto');
   if (turn.session) args.push('--resume', turn.session);
   if (turn.fork) args.push('--fork-session');
 

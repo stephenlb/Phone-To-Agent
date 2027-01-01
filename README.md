@@ -21,7 +21,7 @@
 | | |
 |---|---|
 | 💬 **Pick up where you are** | Follow open Claude and Codex sessions live, write into them, and stop them |
-| ✅ **Stay in control** | In chats that you start on the phone, answer permission questions with **Allow** or **Deny** |
+| ✅ **Stay in control** | Claude works in auto mode in chats that you start on the phone. If it still has to ask, answer with **Allow** or **Deny** |
 | 📥 **Keep typing** | Send several messages at once. They queue on the computer, even if you close the app |
 | 🖥️ **Every computer in one app** | Mac, Linux, and Windows. Add a server over SSH with one sentence to your agent |
 | 🔒 **Private** | Messages are end-to-end encrypted. No open ports, VPN, or server of your own |

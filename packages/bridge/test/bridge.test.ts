@@ -273,6 +273,18 @@ test('claude', async () => {
   await assert.rejects(runAdapter({ ...agent, args: ['--fail'] }, 'hi'), /Credit balance/);
 });
 
+test('claude: auto mode, unless the agent is set up otherwise', async () => {
+  const flags = async (more: Partial<AgentConfig>, session?: string) =>
+    (await runAdapter({ type: 'claude', command: fakeClaude, ...more }, 'flags', session)).reply;
+  assert.equal(await flags({}), '--permission-mode auto');
+  assert.equal(await flags({}, 'abc'), '--permission-mode auto --resume abc');
+  assert.equal(await flags({ args: ['--model', 'opus'] }), '--model opus --permission-mode auto');
+  for (const args of [['--permission-mode', 'manual'], ['--permission-mode=plan'], ['--dangerously-skip-permissions']]) {
+    assert.equal(await flags({ args }), args.join(' '));
+  }
+  assert.equal(await flags({ approvals: false }), 'none');
+});
+
 test('codex', async () => {
   const first = await runAdapter({ type: 'codex' }, 'hi');
   assert.equal(first.reply, 'One.\n\nhi via codex-session');

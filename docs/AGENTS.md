@@ -26,14 +26,15 @@ up in the window there. Such a session keeps the settings of its window; the ext
 
 ## Permissions
 
-**Claude** asks on your phone. The app shows the full command or edit, and nothing happens until you tap Allow. Without
+**Claude** runs in auto mode: it works without asking, and checks by itself whether an action is risky. If it still has to
+ask, it asks on your phone. The app shows the full command or edit, and nothing happens until you tap Allow. Without
 an answer in 30 minutes, it counts as Deny. What your Claude settings already allow does not ask.
 
 The other agents cannot ask on the phone yet. They follow their settings on the computer:
 
 | Type | By default | To allow more, for example |
 |---|---|---|
-| `claude` | Asks on the phone | `-- --permission-mode acceptEdits` asks less; `--no-approvals` refuses instead of asking |
+| `claude` | Auto mode; asks on the phone if needed | `-- --permission-mode manual` asks *more*; `--no-approvals` turns auto mode off, and refuses instead of asking |
 | `codex` | Your Codex settings; normally read-only | `-- --sandbox workspace-write` |
 | `opencode` | Your OpenCode settings; anything that would ask is refused | `-- --auto` |
 | `pi` | **Runs any command** | `-- --tools read,grep,find,ls` allows *less* |
