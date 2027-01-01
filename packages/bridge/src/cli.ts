@@ -218,12 +218,15 @@ async function install(): Promise<void> {
   findAgents(store);
   const { agents } = store.readConfig();
   console.log(`Agents found: ${agents.map((agent) => agent.name).join(', ') || 'none yet. They appear once they are installed'}.`);
-  const isPaired = pairedPhones().length > 0;
+  const phones = pairedPhones().map((device) => JSON.stringify(device.name));
+  const isPaired = phones.length > 0;
+  const alreadyPaired = `\nAlready paired with ${phones.join(', ')}. To pair another phone: ${wrapperCommand()} pair`;
 
   if (!isBackgroundSupported()) {
     console.log('It cannot run in the background here, so it runs in this terminal. That needs macOS, Windows, or Linux with systemd.');
     if (!(await readStatus(store.dir))) await goOnline();
-    if (!isPaired) await pair(isAtScreen());
+    if (isPaired) console.log(alreadyPaired);
+    else await pair(isAtScreen());
     console.log('Keep this terminal open. Press Ctrl+C to go offline.');
     return;
   }
@@ -232,6 +235,7 @@ async function install(): Promise<void> {
   if (!isPaired) await pair(isAtScreen());
   if (isInstalled('claude')) console.log('\nClaude sessions that are open now: restart them (claude --continue) to write into them from your phone. New ones are ready.');
   console.log(`\nInstalled. To manage it, use: ${wrapperCommand()} help`);
+  if (isPaired) console.log(alreadyPaired);
 }
 
 async function start(): Promise<void> {
