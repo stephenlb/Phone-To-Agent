@@ -43,6 +43,9 @@ Each request is one Blocks task.
 - `type` pastes a message into the tmux pane of an open session, and `interrupt` presses Escape there. The bridge types
   only while the agent is idle and in the foreground, so that text never answers a permission question or reaches the
   shell. A leading "!" is defused, because the agent would run the text as a shell command.
+- Claude sessions take `type` and `interrupt` through a plugin that Claude Code loads in each of them. The bridge puts the
+  message in `~/.phone-to-agent/sessions`, readable only by your user, and removes it if the session does not take it within
+  4 seconds. Claude then asks for permission as usual, in the terminal. Programs that run as your user could write there too.
 - If the bridge does not acknowledge within 40 seconds, the phone cancels, so that an old message does not run later.
 
 ## A new key for every message

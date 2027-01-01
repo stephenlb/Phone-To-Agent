@@ -1,7 +1,8 @@
 /** Tells coding agents on this computer how to manage Phone to Agent when the user asks. */
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { linkPlugin } from './claude-link.ts';
 
 const skill = (command: string) => `---
 name: phone-to-agent
@@ -43,6 +44,11 @@ export function installSkill(command: string): void {
   for (const folder of folders()) {
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, 'SKILL.md'), skill(command));
+    if (!folder.startsWith(join(homedir(), '.claude'))) continue;
+    for (const [name, text] of Object.entries(linkPlugin())) {
+      mkdirSync(dirname(join(folder, name)), { recursive: true });
+      writeFileSync(join(folder, name), text);
+    }
   }
 }
 

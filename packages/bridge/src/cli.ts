@@ -222,6 +222,7 @@ async function install(): Promise<void> {
   await start();
   installSkill(wrapperCommand());
   if (!isPaired) await pair(isAtScreen());
+  if (isInstalled('claude')) console.log('\nClaude sessions that are open now: restart them (claude --continue) to write into them from your phone. New ones are ready.');
   console.log(`\nInstalled. To manage it, use: ${wrapperCommand()} help`);
 }
 

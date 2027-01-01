@@ -385,6 +385,38 @@ test('sessions from this computer: found, readable, and continued without distur
       assert.ok(result.ok && result.op === 'history', JSON.stringify(result));
       return result;
     };
+    // A session with the plugin takes messages itself. This stands in for the plugin.
+    process.env.P2A_HOME = mkdtempSync(join(root, 'link-'));
+    const inbox = join(process.env.P2A_HOME, 'sessions');
+    const message = join(inbox, `${open}.json`);
+    assert.equal((await history('site', open)).canType, false);
+    mkdirSync(inbox);
+    writeFileSync(join(inbox, `${open}.open`), '');
+    assert.equal((await history('site', open)).canType, true);
+    let received: any;
+    const plugin = setInterval(() => {
+      if (!existsSync(message)) return;
+      received = JSON.parse(readFileSync(message, 'utf8'));
+      rmSync(message);
+    }, 20).unref();
+    const type = async (text: string) => (await call({ op: 'type', agentId: 'site', sessionId: open, text })).result;
+    assert.match(JSON.stringify(await type('too early')), /busy/);
+    assert.deepEqual((await call({ op: 'interrupt', agentId: 'site', sessionId: open })).result, { ok: true, op: 'interrupt' });
+    assert.equal(received.stop, true);
+    const busy = process.env.FAKE_CLAUDE_RUNNING;
+    process.env.FAKE_CLAUDE_RUNNING = JSON.stringify([{ sessionId: open, status: 'idle' }]);
+    assert.deepEqual(await type('Hi\nthere'), { ok: true, op: 'type' });
+    clearInterval(plugin);
+    assert.equal(received.text, 'Hi\nthere');
+    assert.ok(received.until > Date.now());
+    // Nobody takes it: it must not arrive later.
+    const lost = await type('lost');
+    assert.equal(lost.ok, false);
+    assert.equal(existsSync(message), false);
+    assert.equal((await history('site', open)).canType, false);
+    process.env.FAKE_CLAUDE_RUNNING = busy;
+    delete process.env.P2A_HOME;
+
     const shown = await history('site', open);
     assert.deepEqual(shown.messages, [
       { role: 'user', text: 'Fix it', tools: [] },

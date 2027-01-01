@@ -55,12 +55,15 @@ The app shows the Claude and Codex sessions that are open on each computer, also
 
 | The session is | What you can do |
 |---|---|
-| open in [tmux](https://github.com/tmux/tmux/wiki) | Follow it live, type into it, and interrupt it |
-| open in another terminal | Follow it live. Your messages continue in a copy, and the terminal keeps the original |
+| Claude, in any terminal, also over SSH | Follow it live, write into it, and stop it. Both screens show everything |
+| Codex, in [tmux](https://github.com/tmux/tmux/wiki) | The same |
+| Codex, in another terminal | Follow it live. Your messages continue in a copy, and the terminal keeps the original |
 | closed | Continue it where it stopped. Later, `claude --resume` or `codex resume` shows it on the computer |
 
-Other terminals do not let a background service type into them. To make a session fully reachable, start it in tmux:
-`tmux new claude`. Permission questions in a terminal have to be answered there; in chats that you start on the phone,
+Claude takes the messages itself, through a small plugin that the installation puts next to its skill, in
+`~/.claude/skills/phone-to-agent`. Sessions that were open before the installation have to be restarted once, with
+`claude --continue`. It needs a recent version of Claude Code; with an older one, and for Codex, start the session in tmux:
+`tmux new codex`. Permission questions in a terminal have to be answered there; in chats that you start on the phone,
 the app asks you, with **Allow** and **Deny**.
 
 ## Commands
@@ -82,8 +85,8 @@ New chats start in your home folder. Add an agent for each project you want to s
 
 - macOS starts the service when you log in, not before. Linux with systemd starts it at boot.
 - On a Mac, it also prevents sleep while plugged in. On Windows and Linux, turn off sleep in the settings to stay reachable.
-- **On Windows**, it starts when you log in, and needs no administrator rights. Sessions in a terminal cannot be typed into,
-  because there is no tmux, and Freebuff does not work. For Codex, it cannot see which sessions are open: close a session
+- **On Windows**, it starts when you log in, and needs no administrator rights. Codex sessions in a terminal cannot be
+  typed into, because there is no tmux, and Freebuff does not work. For Codex, it cannot see which sessions are open: close a session
   there before you continue it on the phone.
 - **The web app keeps your keys in the browser**, which protects them less than a phone's keychain does. Safari deletes
   them if you do not open the page for a week; then pair again. On the home screen it keeps them.

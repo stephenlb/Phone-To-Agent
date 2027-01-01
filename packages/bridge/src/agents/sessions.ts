@@ -8,6 +8,7 @@ import { homedir } from 'node:os';
 import { basename, join, sep } from 'node:path';
 import type { HistoryItem, SessionInfo, SessionState } from '@phone-to-agent/protocol';
 import { type AgentConfig, describeInput } from './index.ts';
+import { isLinked } from '../claude-link.ts';
 import { commandLine } from './process.ts';
 import { isWindows } from '../windows.ts';
 import { findPane, listPanes, type Pane } from './panes.ts';
@@ -31,7 +32,9 @@ export interface Session extends SessionFile {
   cwd: string;
   title: string;
   state: SessionState;
-  /** Where it is open, if the bridge can type there. */
+  /** Whether it is a Claude session that takes messages itself. Works in any terminal. */
+  isLinked: boolean;
+  /** Otherwise: where it is open in tmux, to type there. */
   pane?: Pane;
 }
 
@@ -275,7 +278,8 @@ export async function listSessions(agents: AgentConfig[], own: ReadonlySet<strin
         if (!cwd || !title) return []; // nothing was said yet
         const { state, pid } = running.get(file.id) ?? { state: 'closed' };
         const agentId = bestAgent(candidates, cwd).id;
-        const canType = pid !== undefined && findPane(pid, panes) !== undefined;
+        const isOpenLinked = type === 'claude' && state !== 'closed' && isLinked(file.id);
+        const canType = isOpenLinked || (pid !== undefined && findPane(pid, panes) !== undefined);
         return [{ id: file.id, agentId, title: title.slice(0, 200), folder: shorten(cwd), state, canType, updatedAt: file.updatedAt }];
       });
     }),
@@ -291,7 +295,8 @@ export async function findSession(agent: AgentConfig, id: string): Promise<Sessi
   const { cwd, title = '' } = source.describe(file);
   if (!cwd || !existsSync(cwd)) throw new Error('The folder of this session no longer exists on the computer.');
   const { state, pid } = (await source.running(agent)).get(id) ?? { state: 'closed' };
-  return { ...file, cwd: realpathSync(cwd), title, state, pane: pid === undefined ? undefined : findPane(pid) };
+  const linked = agent.type === 'claude' && state !== 'closed' && isLinked(id);
+  return { ...file, cwd: realpathSync(cwd), title, state, isLinked: linked, pane: pid === undefined ? undefined : findPane(pid) };
 }
 
 /** The latest messages of a session. */

@@ -68,10 +68,10 @@ export class Store {
       rmSync(join(this.dir, name), { force: true });
     }
     if (isWindows) {
-      rmSync(join(this.dir, 'devices'), { recursive: true, force: true });
+      for (const name of ['devices', 'sessions']) rmSync(join(this.dir, name), { recursive: true, force: true });
       return removeAfterExit(['bin', 'app', 'node'].map((name) => join(this.dir, name)), this.dir);
     }
-    for (const name of ['devices', 'bin', 'app', 'node']) rmSync(join(this.dir, name), { recursive: true, force: true });
+    for (const name of ['devices', 'sessions', 'bin', 'app', 'node']) rmSync(join(this.dir, name), { recursive: true, force: true });
     if (existsSync(this.dir) && readdirSync(this.dir).length === 0) rmdirSync(this.dir);
   }
 

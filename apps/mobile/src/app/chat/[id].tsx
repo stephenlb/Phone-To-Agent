@@ -82,7 +82,7 @@ export default function ChatScreen() {
         <View accessibilityLiveRegion="polite" style={[styles.session, { borderColor: theme.border }]}>
           {(typing || chat.session.state === 'working') && <ActivityIndicator size="small" color={theme.accent} />}
           <Text style={[styles.sessionText, { color: theme.muted }]}>
-            {describeSession(chat.session)}
+            {describeSession(chat.session, computer?.agents.find((agent) => agent.id === chat.agentId)?.type)}
           </Text>
         </View>
       )}
@@ -110,14 +110,15 @@ export default function ChatScreen() {
   );
 }
 
-function describeSession({ state, canType }: AttachedSession): string {
+function describeSession({ state, canType }: AttachedSession, type: string | undefined): string {
   if (state === 'closed') return 'Started on your computer. Send a message to continue it.';
   if (canType) {
     if (state === 'waiting') return 'It asks something in the terminal. Answer it there, or stop it here.';
     return `${state === 'working' ? 'Working in' : 'Connected to'} the terminal on your computer. Your messages go straight into it.`;
   }
   const now = { working: 'Working', waiting: 'Asks something', open: 'Open' }[state];
-  return `${now} on your computer, and shown live here. If you send a message, it continues in a copy, and the original stays as it is.`;
+  const advice = type === 'claude' ? ' To write into the original, restart it there once: claude --continue' : '';
+  return `${now} on your computer, and shown live here. If you send a message, it continues in a copy, and the original stays as it is.${advice}`;
 }
 
 function Bubble({ chatId, message }: { chatId: string; message: Message }) {
