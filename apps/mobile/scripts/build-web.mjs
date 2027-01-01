@@ -79,7 +79,7 @@ run('npm', ['run', '--silent', 'prepare'], bridge);
 const { devDependencies, scripts, ...published } = JSON.parse(readFileSync(join(bridge, 'package.json'), 'utf8'));
 const staging = mkdtempSync(join(tmpdir(), 'phone-to-agent-'));
 mkdirSync(join(staging, 'dist'));
-copyFileSync(join(bridge, 'dist', 'cli.js'), join(staging, 'dist', 'cli.js'));
+for (const name of ['cli.js', 'SKILL.md']) copyFileSync(join(bridge, 'dist', name), join(staging, 'dist', name));
 writeFileSync(join(staging, 'package.json'), JSON.stringify(published, null, 2));
 run('npm', ['pack', '--pack-destination', out], staging);
 const archive = readdirSync(out).find((name) => /^phone-to-agent-.*\.tgz$/.test(name));

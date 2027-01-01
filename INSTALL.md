@@ -49,7 +49,7 @@ On Windows, the command below ends in `.cmd`.
 ## Afterwards
 
 The user can ask you to stop, start, or uninstall it, to pair another phone, or to add a project. The installation adds a
-skill named `phone-to-agent` for Claude Code and Codex. For all commands: `~/.phone-to-agent/bin/phone-to-agent help`.
+skill named `phone-to-agent` for Claude Code, Codex, and other agents. For all commands: `~/.phone-to-agent/bin/phone-to-agent help`.
 
 To uninstall, once the user has confirmed: `~/.phone-to-agent/bin/phone-to-agent uninstall --yes`.
 

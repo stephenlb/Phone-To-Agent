@@ -220,7 +220,7 @@ async function install(): Promise<void> {
     return;
   }
   await start();
-  installSkill(wrapperCommand());
+  installSkill();
   if (!isPaired) await pair(isAtScreen());
   if (isInstalled('claude')) console.log('\nClaude sessions that are open now: restart them (claude --continue) to write into them from your phone. New ones are ready.');
   console.log(`\nInstalled. To manage it, use: ${wrapperCommand()} help`);
@@ -447,7 +447,7 @@ async function joinAccount(): Promise<void> {
   delete process.env.BLOCKS_API_KEY;
   findAgents(store);
   await start();
-  installSkill(wrapperCommand());
+  installSkill();
   const { agents, computerName } = store.readConfig();
   const codes = Array.from({ length: Math.min(request.phones, 50) }, () => createCode(INVITATION_DAYS * 24 * 60).code);
   answer({ computerName, codes, agents: agents.map((agent) => agent.name) });

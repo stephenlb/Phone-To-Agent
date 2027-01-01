@@ -1,6 +1,6 @@
 /**
  * Connects Claude sessions that are open in any terminal, also over SSH, to the phone. Claude Code loads
- * the plugin below by itself, because it is in the folder of the skill. It runs inside each session, waits
+ * the plugin below by itself, because it is in the folder for skills. It runs inside each session, waits
  * for messages in a folder, and enters them as if they were typed.
  */
 import { randomUUID } from 'node:crypto';

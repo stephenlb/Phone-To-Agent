@@ -1,57 +1,39 @@
-/** Tells coding agents on this computer how to manage Phone to Agent when the user asks. */
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+/** Tells AI agents on this computer how to manage Phone to Agent, and connects open Claude sessions to it. */
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { linkPlugin } from './claude-link.ts';
 
-const skill = (command: string) => `---
-name: phone-to-agent
-description: Manage Phone to Agent, the background service that lets the user reach the coding agents on this computer from their phone. Use when the user wants to start, stop, uninstall, or check it, pair a phone, remove a phone, add another computer or server, or add an agent or project to it.
----
+const NAME = 'phone-to-agent';
 
-# Phone to Agent
+/** The same file that "npx skills add" installs. It is next to the built program, or in this repository. */
+function readSkill(): string {
+  const files = [join(import.meta.dirname, 'SKILL.md'), join(import.meta.dirname, '..', '..', '..', 'skills', NAME, 'SKILL.md')];
+  return readFileSync(files.find(existsSync)!, 'utf8');
+}
 
-Run commands with \`${command}\`:
+/** Most agents, such as Codex, read the first folder. Claude only reads its own. */
+const skillFolders = () => [join(homedir(), '.agents', 'skills', NAME), join(homedir(), '.claude', 'skills', NAME)];
+/** Separate, because "npx skills add" replaces the folder of the skill. */
+const linkFolder = () => join(homedir(), '.claude', 'skills', `${NAME}-link`);
 
-| The user wants | Command |
-|---|---|
-| to know if it works | \`status\` (\`status --json\` for details) |
-| to turn it on or off | \`start\`, \`stop\`, \`restart\` |
-| it not to start with the computer | \`autostart off\` (undo: \`autostart on\`) |
-| to connect a phone | \`pair\` |
-| another computer or server on the phone | \`add-computer user@server\` |
-| to see or remove phones | \`devices\`, \`revoke <device>\` |
-| an agent in another folder | \`add claude --id website --cwd ~/code/website\` |
-| to see or remove agents | \`agents\`, \`remove <id>\` |
-| to find out what went wrong | \`logs\` |
-| to get rid of it | \`uninstall --yes\`, after the user confirmed |
-
-- \`stop\` lasts until the next login, unless \`autostart off\` is set too.
-- \`pair\` opens a page with a QR code for the user. Do not read, print, or copy pairing codes: they give access to this
-  computer. If it says that there is no screen, ask the user to run it in a terminal of their own.
-- \`add-computer\` uses the user's own SSH access, and takes up to a few minutes, so allow it 10. The user's phones then show
-  the new computer by themselves. Use only a server that the user named.
-- Do not open \`~/.phone-to-agent/config.json\` or \`~/.phone-to-agent/devices\`. They hold keys.
-`;
-
-const folders = () =>
-  ['.claude', '.codex']
-    .map((agent) => join(homedir(), agent))
-    .filter((agent) => existsSync(agent))
-    .map((agent) => join(agent, 'skills', 'phone-to-agent'));
-
-export function installSkill(command: string): void {
-  for (const folder of folders()) {
-    mkdirSync(folder, { recursive: true });
-    writeFileSync(join(folder, 'SKILL.md'), skill(command));
-    if (!folder.startsWith(join(homedir(), '.claude'))) continue;
-    for (const [name, text] of Object.entries(linkPlugin())) {
-      mkdirSync(dirname(join(folder, name)), { recursive: true });
-      writeFileSync(join(folder, name), text);
-    }
+function write(folder: string, files: Record<string, string>): void {
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(folder, name)), { recursive: true });
+    writeFileSync(join(folder, name), text);
   }
 }
 
+export function installSkill(): void {
+  // Where earlier versions put these.
+  rmSync(join(homedir(), '.codex', 'skills', NAME), { recursive: true, force: true });
+  for (const name of ['.claude-plugin', 'hooks']) rmSync(join(homedir(), '.claude', 'skills', NAME, name), { recursive: true, force: true });
+
+  const skill = readSkill();
+  for (const folder of skillFolders()) write(folder, { 'SKILL.md': skill });
+  write(linkFolder(), linkPlugin());
+}
+
 export function removeSkill(): void {
-  for (const folder of folders()) rmSync(folder, { recursive: true, force: true });
+  for (const folder of [...skillFolders(), linkFolder()]) rmSync(folder, { recursive: true, force: true });
 }

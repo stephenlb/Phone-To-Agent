@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -10,6 +10,7 @@ import { findPane, listPanes, pressEscape, typeInto } from '../src/agents/panes.
 import { parseOrganizations } from '../src/blocks.ts';
 import { redact, sshCommand } from '../src/computers.ts';
 import { chooseInBrowser, qrSvg, servePairingPage } from '../src/pairing-page.ts';
+import { installSkill, removeSkill } from '../src/skill.ts';
 import { Store } from '../src/store.ts';
 import { isWindows } from '../src/windows.ts';
 
@@ -128,5 +129,28 @@ test('typing into a terminal: lines stay together, and never reach the shell', {
     process.kill(pid, 'SIGCONT');
   } finally {
     tmux('kill-server');
+  }
+});
+
+test('the skill and the Claude plugin are installed for all agents, and removed', () => {
+  const names = ['HOME', 'USERPROFILE'] as const;
+  const before = names.map((name) => process.env[name]);
+  const home = mkdtempSync(join(root, 'skills-'));
+  try {
+    for (const name of names) process.env[name] = home;
+    const claude = join(home, '.claude', 'skills');
+    mkdirSync(join(claude, 'phone-to-agent', 'hooks'), { recursive: true }); // from an earlier version
+    installSkill();
+    const skill = readFileSync(join(home, '.agents', 'skills', 'phone-to-agent', 'SKILL.md'), 'utf8');
+    assert.match(skill, /^---\r?\nname: phone-to-agent\r?\ndescription: /);
+    assert.deepEqual(readdirSync(join(claude, 'phone-to-agent')), ['SKILL.md']);
+    assert.ok(existsSync(join(claude, 'phone-to-agent-link', '.claude-plugin', 'plugin.json')));
+    removeSkill();
+    assert.deepEqual(readdirSync(claude), []);
+  } finally {
+    names.forEach((name, index) => {
+      if (before[index] === undefined) delete process.env[name];
+      else process.env[name] = before[index];
+    });
   }
 });

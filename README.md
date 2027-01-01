@@ -60,11 +60,20 @@ The app shows the Claude and Codex sessions that are open on each computer, also
 | Codex, in another terminal | Follow it live. Your messages continue in a copy, and the terminal keeps the original |
 | closed | Continue it where it stopped. Later, `claude --resume` or `codex resume` shows it on the computer |
 
-Claude takes the messages itself, through a small plugin that the installation puts next to its skill, in
-`~/.claude/skills/phone-to-agent`. Sessions that were open before the installation have to be restarted once, with
+Claude takes the messages itself, through a small plugin that the installation puts in
+`~/.claude/skills/phone-to-agent-link`. Sessions that were open before the installation have to be restarted once, with
 `claude --continue`. It needs a recent version of Claude Code; with an older one, and for Codex, start the session in tmux:
 `tmux new codex`. Permission questions in a terminal have to be answered there; in chats that you start on the phone,
 the app asks you, with **Allow** and **Deny**.
+
+## Let any agent control it
+
+The installation adds a [skill](skills/phone-to-agent/SKILL.md) for Claude, Codex, and the other agents that read
+`~/.agents/skills`. To add only the skill, for example so that an agent can do the installation for you:
+
+```bash
+npx skills add https://github.com/stephenlb/Phone-To-Agent --skill phone-to-agent
+```
 
 ## Commands
 
@@ -105,6 +114,7 @@ New chats start in your home folder. Add an agent for each project you want to s
 | `packages/bridge` | The `phone-to-agent` command and the agent adapters |
 | `packages/client` | Phone side of the connection, used by the app and the live test |
 | `packages/protocol` | Encryption and message format |
+| `skills/phone-to-agent` | The skill that tells agents how to manage it |
 
 ```bash
 npm start            # install from this clone instead of from the web page
