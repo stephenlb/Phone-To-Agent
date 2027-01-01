@@ -24,7 +24,7 @@ export interface Service {
   log: string;
 }
 
-const LABEL = 'com.stephenlb.phone-to-agent';
+export const LABEL = 'com.stephenlb.phone-to-agent';
 const UNIT = 'phone-to-agent.service';
 const plistFile = () => join(homedir(), 'Library', 'LaunchAgents', `${LABEL}.plist`);
 const unitFile = () => join(homedir(), '.config', 'systemd', 'user', UNIT);

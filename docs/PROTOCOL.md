@@ -43,6 +43,16 @@ Each request is one Blocks task.
 - `type` pastes a message into the tmux pane of an open session, and `interrupt` presses Escape there. The bridge types
   only while the agent is idle and in the foreground, so that text never answers a permission question or reaches the
   shell. A leading "!" is defused, because the agent would run the text as a shell command.
+- `attach` sends a picture to the computer ahead of its message, in pieces of 18,000 characters, each a request of its own.
+  The bridge accepts JPEGs up to 200 KB, stores them in `~/.phone-to-agent/attachments`, readable only by your user, and deletes
+  those older than a week when the next one arrives. A phone can only refer to its own.
+- `screenshot` lets a paired phone see the computer's screen, with whatever is on it. The picture is taken only on request,
+  deleted from the computer once it is read, and kept by the app in memory only. It travels like any other result, as a
+  JPEG of up to 300 KB.
+- On a Mac, the app "Phone to Agent Screen" takes the picture, and only it has the permission for that. It is compiled and
+  signed on the Mac, and macOS ties the permission to that exact build. It sends pictures only to the process that launchd runs
+  as the service: not to other scripts, and not to the agents that the service starts. This does not stop a program that runs
+  as your user and replaces the files of the service itself.
 - Claude sessions take `type` and `interrupt` through a plugin that Claude Code loads in each of them. The bridge puts the
   message in `~/.phone-to-agent/sessions`, readable only by your user, and removes it if the session does not take it within
   4 seconds. Claude then asks for permission as usual, in the terminal. Programs that run as your user could write there too.
@@ -50,6 +60,8 @@ Each request is one Blocks task.
   request, up to 16 at a time. For a session in a terminal, `type` with `queue` stores up to 20 messages, and `history`
   lists them to the phone that sent them. The bridge types one when the agent is idle, never while it asks for permission.
   The queue is in memory only: a restart of the bridge empties it. Nothing that a revoked phone left in it runs.
+- `history` with `seen` is answered once the session differs from what the phone has, or after 20 seconds. At most 8 such
+  requests wait at a time, and others are answered right away. The phone cancels its request when it leaves the chat.
 - If the bridge does not acknowledge within 40 seconds, the phone cancels, so that an old message does not run later.
 
 ## A new key for every message

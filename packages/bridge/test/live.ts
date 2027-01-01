@@ -3,15 +3,17 @@
  * Needs BLOCKS_API_KEY and P2A_LIVE_AGENT (the name of a registered bridge agent).
  */
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Connection, DetachedError, pairWithCode, type PendingRequest, StoppedError } from '@phone-to-agent/client';
-import { encodePairingCode, randomBytes, randomId, toBase64Url } from '@phone-to-agent/protocol';
+import { encodePairingCode, MAX_ATTACHMENT_BYTES, randomBytes, randomId, toBase64Url } from '@phone-to-agent/protocol';
 import type { AgentConfig } from '../src/agents/index.ts';
 import { connect } from '../src/blocks.ts';
 import { BridgeServer } from '../src/server.ts';
+import { MAX_IMAGE_BYTES } from '../src/screenshot.ts';
 import { Store } from '../src/store.ts';
 
 const { BLOCKS_API_KEY: apiKey, P2A_LIVE_AGENT: agentName } = process.env;
@@ -31,10 +33,14 @@ store.writeConfig({
   agents: [
     node('slow', `let i = 0; const t = setInterval(() => { process.stdout.write('w' + i + ' '); if (++i === 6) clearInterval(t); }, 300)`),
     node('big', `process.stdout.write('é💡x'.repeat(9000))`),
+    node('repeat', `process.stdin.pipe(process.stdout)`),
     node('hang', `setInterval(() => {}, 1000)`),
+    { id: 'claude', name: 'claude', type: 'claude', cwd: home, command: join(import.meta.dirname, 'fake-claude.js') },
   ],
 });
-let server = new BridgeServer(store);
+// As large as a picture of the screen may be.
+const image = Buffer.from(Array.from({ length: 5 }, () => randomBytes(MAX_IMAGE_BYTES / 5)).flatMap((part) => [...part])).toString('base64');
+let server = new BridgeServer(store, undefined, async (display) => ({ image, width: 4, height: 3, display, displays: 2 }));
 const disconnect = await connect(store.readConfig(), { handle: (...request: Parameters<BridgeServer['handle']>) => server.handle(...request) } as BridgeServer);
 step('bridge online');
 
@@ -42,10 +48,17 @@ const deviceId = randomId();
 const secret = randomBytes(32);
 store.writeDevice({ id: deviceId, name: 'Pending', key: toBase64Url(secret), pendingUntil: Date.now() + 60_000 });
 const paired = await pairWithCode(encodePairingCode({ agentName, apiKey, deviceId, secret, computerName: 'x' }), 'Test phone');
-assert.deepEqual([paired.name, paired.agents.length], ['Live test', 3]);
+assert.deepEqual([paired.name, paired.agents.length], ['Live test', 5]);
 step('paired');
 
 const phone = new Connection(paired.credentials);
+const session = randomUUID();
+process.env.CLAUDE_CONFIG_DIR = join(home, 'claude');
+process.env.FAKE_CLAUDE_RUNNING = '[]';
+const transcript = join(home, 'claude', 'projects', 'p', `${session}.jsonl`);
+const line = (text: string) => `${JSON.stringify({ type: 'user', cwd: home, message: { content: text } })}\n`;
+mkdirSync(join(transcript, '..'), { recursive: true });
+writeFileSync(transcript, line('one'));
 await Promise.all([
   (async () => {
     const deltas: string[] = [];
@@ -59,6 +72,29 @@ await Promise.all([
     const result = await phone.chat({ agentId: 'big', text: 'hi' });
     assert.ok(result.ok && result.text === 'é💡x'.repeat(9000));
     step('63 KB reply');
+  })(),
+  (async () => {
+    const picture = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 9, 0, 9, 1, 1, 0x11, 0]), Buffer.from(image, 'base64')]);
+    const began = Date.now();
+    const id = await phone.attach(picture.subarray(0, MAX_ATTACHMENT_BYTES).toString('base64'));
+    step(`sent a picture of ${MAX_ATTACHMENT_BYTES / 1024} KB in ${((Date.now() - began) / 1000).toFixed(1)}s`);
+    const result = await phone.chat({ agentId: 'repeat', text: 'see', attachments: [id] });
+    assert.ok(result.ok && /^see\n\n\[Picture from the phone: .+\.jpg\]$/.test(result.text), JSON.stringify(result));
+  })(),
+  (async () => {
+    const result = await phone.screenshot(1);
+    assert.ok(result.image === image && result.display === 1);
+    step(`screenshot, ${Math.round(image.length / 1024)} KB`);
+  })(),
+  (async () => {
+    const { version, updatedAt } = await phone.history('claude', session);
+    assert.ok(version);
+    const news = phone.history('claude', session, updatedAt, version);
+    await sleep(5000);
+    const writtenAt = Date.now();
+    appendFileSync(transcript, line('two'));
+    assert.equal((await news).messages?.length, 2);
+    step(`news from a session after ${Date.now() - writtenAt} ms`);
   })(),
   (async () => {
     const controller = new AbortController();

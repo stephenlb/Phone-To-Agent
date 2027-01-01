@@ -40,6 +40,10 @@ export interface Computer {
   agents: AgentInfo[];
   /** It takes messages while an agent works. Computers with an older version do not. */
   canQueue?: boolean;
+  /** It can send a picture of its screen. */
+  canScreenshot?: boolean;
+  /** It takes pictures with messages. */
+  canAttach?: boolean;
   /** The computer that brought it here, until the user has seen the notice. */
   addedBy?: string;
 }
@@ -49,6 +53,8 @@ export interface Message {
   role: 'user' | 'agent';
   text: string;
   tools: ToolUse[];
+  /** Small versions of the attached pictures, as data links. */
+  pictures?: string[];
   status: 'working' | 'done' | 'failed';
   error?: string;
   /** Set while the computer works on it, to pick up the reply after a restart. */
@@ -160,7 +166,10 @@ export function initStore(): Promise<void> {
     setInterval(checkSessions, WATCH_MS);
     AppState.addEventListener('change', (status) => {
       // Live connections do not survive the background.
-      if (status === 'background') for (const { detach } of live.values()) detach.abort();
+      if (status === 'background') {
+        for (const { detach } of live.values()) detach.abort();
+        for (const hold of holds.values()) hold.abort();
+      }
       if (status === 'active') {
         resume();
         checkSessions();
@@ -234,12 +243,22 @@ export async function refreshComputer(id: string): Promise<void> {
     setState({ online: { ...state.online, [id]: false } });
     throw error;
   }
-  const { computerName: name, agents, canQueue } = info;
+  const { computerName: name, agents, canQueue, canScreenshot, canAttach } = info;
   setState({
-    computers: state.computers.map((computer) => (computer.id === id ? { ...computer, name, agents, canQueue } : computer)),
+    computers: state.computers.map((computer) => (computer.id === id ? { ...computer, name, agents, canQueue, canScreenshot, canAttach } : computer)),
     online: { ...state.online, [id]: true },
   });
   await saveComputers();
+}
+
+/** A picture of a computer's screen. It is not stored on the phone. */
+export async function takeScreenshot(id: string, display?: number) {
+  return (await connectionTo(id)).screenshot(display);
+}
+
+/** Sends a picture, a JPEG in base64, ahead of the message it belongs to. Returns its id. */
+export async function uploadPicture(computerId: string, picture: string): Promise<string> {
+  return (await connectionTo(computerId)).attach(picture);
 }
 
 /** Forgets a computer and its chats. Returns false if the computer could not be told. */
@@ -301,7 +320,7 @@ export function recentChats({ chats }: State): ChatSummary[] {
       let summary = summaries.get(chat);
       if (!summary) {
         const { id, computerId, agentId, agentName, updatedAt } = chat;
-        const title = chat.session?.title ?? chat.messages[0]!.text;
+        const title = chat.session?.title ?? (chat.messages[0]!.text || 'Picture');
         const fresh: ChatSummary = { id, computerId, agentId, agentName, title, updatedAt, activity: chatActivity(chat) };
         const before = recent.find((other) => other.id === id);
         summary = before && isSame(before, fresh) ? before : fresh;
@@ -359,11 +378,11 @@ export function checkSessions(): void {
 }
 
 /** Sends a message to the terminal in which the session of a chat is open. It waits there while the agent works. */
-export async function typeInSession(chatId: string, text: string): Promise<void> {
+export async function typeInSession(chatId: string, text: string, attachments?: string[]): Promise<void> {
   const chat = state.chats[chatId];
   if (!chat?.session) return;
   const canQueue = state.computers.find(({ id }) => id === chat.computerId)?.canQueue;
-  await (await connectionTo(chat.computerId)).type(chat.agentId, chat.session.id, text, canQueue);
+  await (await connectionTo(chat.computerId)).type(chat.agentId, chat.session.id, text, canQueue, attachments);
   followNow();
 }
 
@@ -384,6 +403,12 @@ export async function interruptSession(chatId: string): Promise<void> {
 
 const FOLLOW_MS = 4000;
 const FOLLOW_ACTIVE_MS = 1500;
+/** When the computer itself waits for news. An agent that writes all the time should not cause requests all the time. */
+const FOLLOW_HELD_MS = 500;
+/** An answer that took this long was held back, and not refused because too many wait. */
+const HELD_AFTER_MS = 5000;
+/** Requests that may be waiting for news from a session, by chat id. */
+const holds = new Map<string, AbortController>();
 const following = new Set<string>();
 /** Skips the pause before the next look at the session. */
 let followNow = () => {};
@@ -398,13 +423,20 @@ async function followSession(chatId: string): Promise<void> {
     return isShown && chat?.session?.isFollowing ? { chat, session: chat.session } : undefined;
   };
   let known: number | undefined;
+  let seen: string | undefined;
   let isSaved = true;
   for (let shown = current(); shown; shown = current()) {
     let update: Partial<Chat>;
     let session: Partial<AttachedSession>;
+    let isHeld = false;
+    const hold = new AbortController();
+    holds.set(chatId, hold);
+    const askedAt = Date.now();
     try {
       const { chat } = shown;
-      const history = await (await connectionTo(chat.computerId)).history(chat.agentId, shown.session.id, known);
+      const history = await (await connectionTo(chat.computerId)).history(chat.agentId, shown.session.id, known, seen, hold.signal);
+      isHeld = history.version !== undefined && (history.version !== seen || Date.now() - askedAt > HELD_AFTER_MS);
+      seen = history.version;
       known = history.updatedAt;
       // Between two messages in the queue, the agent is done for a moment only.
       const goesOn = history.state === 'open' && history.queued?.some(({ error }) => !error);
@@ -417,6 +449,8 @@ async function followSession(chatId: string): Promise<void> {
       });
       update = messages ? { messages, updatedAt: history.updatedAt } : {};
     } catch (error) {
+      if (error instanceof DetachedError) continue; // the chat is no longer on screen, or is again
+      seen = undefined;
       update = {};
       session = { error: error instanceof Error ? error.message : String(error) };
     }
@@ -432,10 +466,12 @@ async function followSession(chatId: string): Promise<void> {
     }
     await new Promise<void>((resolve) => {
       followNow = resolve;
-      setTimeout(resolve, (session.state === 'working' && session.canType) || session.queued?.length ? FOLLOW_ACTIVE_MS : FOLLOW_MS);
+      const isActive = (session.state === 'working' && session.canType) || session.queued?.length;
+      setTimeout(resolve, isHeld ? FOLLOW_HELD_MS : isActive ? FOLLOW_ACTIVE_MS : FOLLOW_MS);
     });
   }
   if (!isSaved) void saveChat(chatId);
+  holds.delete(chatId);
   following.delete(chatId);
 }
 
@@ -477,8 +513,14 @@ let openChatId: string | undefined;
 export function setOpenChat(id: string | undefined): void {
   openChatId = id;
   for (const { chatId, detach } of live.values()) if (chatId !== id) detach.abort();
+  for (const [chatId, hold] of holds) if (chatId !== id) hold.abort();
   checkProgress();
   if (id) void followSession(id);
+}
+
+/** Another chat may have taken its place on the screen already. */
+export function leaveChat(id: string): void {
+  if (openChatId === id) setOpenChat(undefined);
 }
 
 /** Stops the agent if it is working on this chat, and empties the queue. */
@@ -518,14 +560,16 @@ export function stopMessage(chatId: string, messageId: string): void {
 const received = new Map<string, Promise<boolean>>();
 
 /** If the agent is still working on earlier messages, the computer keeps this one until it is done. */
-export function sendMessage(chatId: string, text: string): void {
+export function sendMessage(chatId: string, text: string, pictures: { id: string; preview: string }[] = []): void {
   const chat = state.chats[chatId];
   if (!chat) return;
   const isQueued = workingMessages(chat).length > 0;
   const question: Message = { id: randomId(), role: 'user', text, tools: [], status: 'done' };
+  if (pictures.length > 0) question.pictures = pictures.map(({ preview }) => preview);
   const answer: Message = { id: randomId(), role: 'agent', text: '', tools: [], status: 'working', isQueued };
   const session = chat.session && { ...chat.session, isFollowing: false };
   updateChat(chatId, () => ({ updatedAt: Date.now(), messages: [...chat.messages, question, answer], session }));
+  holds.get(chatId)?.abort(); // it no longer follows the session
 
   const { stop, detach } = { stop: new AbortController(), detach: new AbortController() };
   // There is nothing to see live while it waits, and connections are scarce. Polling shows when it starts.
@@ -549,6 +593,7 @@ export function sendMessage(chatId: string, text: string): void {
         // The id of the chat will do. With it, this can be sent before the first reply.
         newConversationId: conversationId ? undefined : chat.id,
         sessionId: conversationId ? undefined : chat.session?.id,
+        attachments: pictures.length > 0 ? pictures.map(({ id }) => id) : undefined,
         signal: stop.signal,
         detach: detach.signal,
         onSent: (pending) => {

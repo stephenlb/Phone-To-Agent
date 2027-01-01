@@ -1,4 +1,4 @@
-import { useColorScheme } from 'react-native';
+import { useColorScheme, useWindowDimensions } from 'react-native';
 
 // The colors of blocks.ai, in its light and dark themes.
 const light = {
@@ -37,3 +37,8 @@ export const useTheme = () => (useColorScheme() === 'dark' ? dark : light);
 
 /** Keeps lines readable on tablets and computers. */
 export const column = { width: '100%', maxWidth: 720, alignSelf: 'center' } as const;
+
+/** From this width on, the list stays visible next to the chat. Also on tablets, if they are wide enough. */
+const WIDE = 1024;
+
+export const useIsWide = () => useWindowDimensions().width >= WIDE;

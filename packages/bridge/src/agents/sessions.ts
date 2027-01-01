@@ -7,6 +7,7 @@ import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync, real
 import { homedir } from 'node:os';
 import { basename, join, sep } from 'node:path';
 import type { HistoryItem, SessionInfo, SessionState } from '@phone-to-agent/protocol';
+import { withoutPaths } from '../attachments.ts';
 import { type AgentConfig, describeInput } from './index.ts';
 import { isLinked, sendToLinked, stopLinked } from '../claude-link.ts';
 import { codexDir, listLoaded, sendToCodex, stopCodex } from '../codex-link.ts';
@@ -26,6 +27,7 @@ interface SessionFile {
   id: string;
   path: string;
   updatedAt: number;
+  size: number;
 }
 
 export interface Session extends SessionFile {
@@ -50,12 +52,20 @@ interface Running {
   link?: Link;
 }
 
+interface Description {
+  cwd?: string;
+  title?: string;
+}
+
 /** How to find and read the sessions of one kind of agent. */
 interface Source {
-  files(): SessionFile[];
+  /** All sessions, or only the one with this id, which is faster. */
+  files(id?: string): SessionFile[];
   /** Sessions that a program on this computer has open now. */
   running(agent: AgentConfig): Promise<Map<string, Running>>;
-  describe(file: SessionFile): { cwd?: string; title?: string };
+  describe(file: SessionFile): Description;
+  /** Changes when something other than the file of the session may change its description. */
+  version?(): string;
   read(records: any[]): HistoryItem[];
 }
 
@@ -65,7 +75,9 @@ const listDir = (dir: string): string[] => (existsSync(dir) ? readdirSync(dir) :
 
 function toFile(path: string, id: string): SessionFile[] {
   try {
-    return SESSION_ID.test(id) ? [{ id, path, updatedAt: Math.round(statSync(path).mtimeMs) }] : [];
+    if (!SESSION_ID.test(id)) return [];
+    const { mtimeMs, size } = statSync(path);
+    return [{ id, path, updatedAt: Math.round(mtimeMs), size }];
   } catch {
     return []; // deleted in the meantime
   }
@@ -113,7 +125,8 @@ class History {
   readonly items: HistoryItem[] = [];
 
   user(content: unknown): void {
-    const text = textOf(content).replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
+    // Codex puts tags around pictures.
+    const text = withoutPaths(textOf(content).replace(/<system-reminder>[\s\S]*?<\/system-reminder>|<\/?image\b[^>]*>/g, ''));
     // Agents also store their own notes as user messages. Those start with a tag or a fixed heading.
     if (text && !/^<[a-z_-]+[ >]|^# AGENTS\.md/i.test(text)) this.items.push({ role: 'user', text, tools: [] });
   }
@@ -137,6 +150,12 @@ class History {
   }
 }
 
+/** The first records, up to one that `isEnough`. Pictures in the first message can push it far back. */
+function readStart(path: string, isEnough: (records: any[]) => boolean): any[] {
+  const start = readRecords(path, PREVIEW_BYTES, 'start');
+  return isEnough(start) || statSync(path).size <= PREVIEW_BYTES ? start : readRecords(path, HISTORY_BYTES, 'start');
+}
+
 /** Keeps the latest messages that fit. */
 function limit(items: HistoryItem[]): HistoryItem[] {
   const kept: HistoryItem[] = [];
@@ -156,10 +175,10 @@ function limit(items: HistoryItem[]): HistoryItem[] {
 const claudeDir = () => join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'projects');
 
 const claude: Source = {
-  files: () =>
+  files: (id) =>
     listDir(claudeDir()).flatMap((project) =>
       listDir(join(claudeDir(), project))
-        .filter((name) => name.endsWith('.jsonl'))
+        .filter((name) => (id === undefined ? name.endsWith('.jsonl') : name === `${id}.jsonl`))
         .flatMap((name) => toFile(join(claudeDir(), project, name), basename(name, '.jsonl'))),
     ),
   running: async (agent) => {
@@ -177,7 +196,7 @@ const claude: Source = {
     }
   },
   describe: ({ path }) => {
-    const start = readRecords(path, PREVIEW_BYTES, 'start');
+    const start = readStart(path, (records) => records.some((record) => record.cwd));
     const end = readRecords(path, PREVIEW_BYTES, 'end');
     const title = end.findLast((record) => record.type === 'ai-title')?.aiTitle;
     const prompt = end.findLast((record) => record.type === 'last-prompt')?.lastPrompt;
@@ -201,12 +220,15 @@ const claude: Source = {
 
 // ------------------------------------------------------------------- codex
 
+/** Where Codex keeps the names of its sessions. */
+const codexIndex = () => join(codexDir(), 'session_index.jsonl');
+
 const codex: Source = {
-  files: () => {
+  files: (id) => {
     const root = join(codexDir(), 'sessions');
     if (!existsSync(root)) return [];
     return readdirSync(root, { recursive: true, encoding: 'utf8' })
-      .filter((name) => name.endsWith('.jsonl'))
+      .filter((name) => name.endsWith(`${id ?? ''}.jsonl`))
       .flatMap((name) => toFile(join(root, name), basename(name, '.jsonl').slice(-36)));
   },
   // The server of Codex knows its sessions. Without it, each Codex keeps the files of its open sessions open.
@@ -228,11 +250,15 @@ const codex: Source = {
     return found;
   },
   describe: ({ id, path }) => {
-    const start = readRecords(path, PREVIEW_BYTES, 'start');
-    const index = join(codexDir(), 'session_index.jsonl');
+    const start = readStart(path, (records) => codex.read(records).some((item) => item.role === 'user'));
+    const index = codexIndex();
     const name = existsSync(index) && readRecords(index, HISTORY_BYTES, 'end').findLast((record) => record.id === id)?.thread_name;
     const { cwd } = start.find((record) => record.type === 'session_meta')?.payload ?? {};
     return { cwd, title: name || codex.read(start).find((item) => item.role === 'user')?.text };
+  },
+  version: () => {
+    const info = statSync(codexIndex(), { throwIfNoEntry: false });
+    return info ? `${info.mtimeMs} ${info.size}` : '';
   },
   read: (records) => {
     const history = new History();
@@ -249,7 +275,7 @@ const codex: Source = {
 };
 
 function isCodexWorking(id: string): boolean {
-  const file = codex.files().find((candidate) => candidate.id === id);
+  const file = codex.files(id).find((candidate) => candidate.id === id);
   if (!file) return false;
   const last = readRecords(file.path, PREVIEW_BYTES, 'end').findLast((record) => /^(task_|turn_)/.test(record.payload?.type));
   return last?.payload.type === 'task_started';
@@ -267,6 +293,20 @@ function parseArguments(value: unknown): unknown {
 
 const sources: Partial<Record<AgentConfig['type'], Source>> = { claude, codex };
 
+const MAX_DESCRIPTIONS = 500;
+const descriptions = new Map<string, { version: string; description: Description }>();
+
+/** Describing a session reads and parses a lot, and most of them have not changed since the last time. */
+function describe(source: Source, file: SessionFile): Description {
+  const version = `${file.updatedAt} ${file.size} ${source.version?.() ?? ''}`;
+  const known = descriptions.get(file.path);
+  if (known?.version === version) return known.description;
+  const description = source.describe(file);
+  if (descriptions.size >= MAX_DESCRIPTIONS) descriptions.clear();
+  descriptions.set(file.path, { version, description });
+  return description;
+}
+
 /** The agent whose folder is closest to the session's, or the first of its type. */
 function bestAgent(agents: AgentConfig[], cwd: string): AgentConfig {
   const contains = (agent: AgentConfig) => cwd === agent.cwd || cwd.startsWith(agent.cwd.endsWith(sep) ? agent.cwd : agent.cwd + sep);
@@ -278,24 +318,25 @@ const shorten = (path: string) => (path === homedir() || path.startsWith(homedir
 /** Sessions that are open now, and recent ones. `own` lists sessions that the phone already has as chats. */
 export async function listSessions(agents: AgentConfig[], own: ReadonlySet<string>): Promise<SessionInfo[]> {
   const types = [...new Set(agents.map((agent) => agent.type))];
-  const panes = listPanes();
+  const allPanes = listPanes();
   const found = await Promise.all(
     types.map(async (type): Promise<SessionInfo[]> => {
       const source = sources[type];
       if (!source) return [];
       const candidates = agents.filter((agent) => agent.type === type);
-      const running = await source.running(candidates[0]!);
+      const [running, panes] = await Promise.all([source.running(candidates[0]!), allPanes]);
       const files = source.files().sort((a, b) => b.updatedAt - a.updatedAt);
       const open = files.filter((file) => running.has(file.id));
       const closed = files.filter((file) => !running.has(file.id) && !own.has(file.id) && Date.now() - file.updatedAt < MAX_AGE_MS);
-      return [...open, ...closed.slice(0, MAX_CLOSED)].flatMap((file) => {
-        const { cwd, title } = source.describe(file);
+      const shown = [...open, ...closed.slice(0, MAX_CLOSED)].map(async (file): Promise<SessionInfo[]> => {
+        const { cwd, title } = describe(source, file);
         if (!cwd || !title) return []; // nothing was said yet
         const { state, pid, link }: Running = running.get(file.id) ?? { state: 'closed' };
         const agentId = bestAgent(candidates, cwd).id;
-        const canType = link !== undefined || (pid !== undefined && findPane(pid, panes) !== undefined);
-        return [{ id: file.id, agentId, title: title.slice(0, 200), folder: shorten(cwd), state, canType, updatedAt: file.updatedAt }];
+        const canType = link !== undefined || (pid !== undefined && (await findPane(pid, panes)) !== undefined);
+        return [{ id: file.id, agentId, title: withoutPaths(title).replace(/\s+/g, ' ').slice(0, 200), folder: shorten(cwd), state, canType, updatedAt: file.updatedAt }];
       });
+      return (await Promise.all(shown)).flat();
     }),
   );
   const order: SessionState[] = ['waiting', 'working', 'open', 'closed'];
@@ -304,13 +345,22 @@ export async function listSessions(agents: AgentConfig[], own: ReadonlySet<strin
 
 export async function findSession(agent: AgentConfig, id: string): Promise<Session> {
   const source = sources[agent.type];
-  const file = source?.files().find((candidate) => candidate.id === id);
+  const file = source?.files(id).find((candidate) => candidate.id === id);
   if (!source || !file) throw new Error('This session no longer exists on the computer.');
-  const { cwd, title = '' } = source.describe(file);
+  const looking = source.running(agent); // meanwhile, the file is read
+  looking.catch(() => {}); // in case that fails first
+  const { cwd, title = '' } = describe(source, file);
   if (!cwd || !existsSync(cwd)) throw new Error('The folder of this session no longer exists on the computer.');
-  const { state, pid, link }: Running = (await source.running(agent)).get(id) ?? { state: 'closed' };
-  return { ...file, cwd: realpathSync(cwd), title, state, link, pane: pid === undefined ? undefined : findPane(pid) };
+  const { state, pid, link }: Running = (await looking).get(id) ?? { state: 'closed' };
+  const pane = link || pid === undefined ? undefined : await findPane(pid);
+  return { ...file, cwd: realpathSync(cwd), title: withoutPaths(title).replace(/\s+/g, ' '), state, link, pane };
 }
+
+/** Whether the file of a session was written since. Much faster than finding the session again. */
+export const hasNews = ({ path, updatedAt }: Session): boolean => {
+  const info = statSync(path, { throwIfNoEntry: false });
+  return !info || Math.round(info.mtimeMs) !== updatedAt;
+};
 
 /** The latest messages of a session. */
 export function readHistory(agent: AgentConfig, session: Session): HistoryItem[] {

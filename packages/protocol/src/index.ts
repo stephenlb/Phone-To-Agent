@@ -24,13 +24,20 @@ const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 const B64_VALUES = new Uint8Array(128).fill(255);
 for (let i = 0; i < B64.length; i++) B64_VALUES[B64.charCodeAt(i)] = i;
 
+/** Two characters for each 12 bits. Adding them one by one is slow. */
+const B64_PAIRS = Array.from({ length: 4096 }, (_, bits) => B64[bits >> 6]! + B64[bits & 63]!);
+
 export function toBase64Url(bytes: Uint8Array): string {
   let out = '';
-  for (let i = 0; i < bytes.length; i += 3) {
+  const whole = bytes.length - (bytes.length % 3);
+  for (let i = 0; i < whole; i += 3) {
+    const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8) | bytes[i + 2]!;
+    out += B64_PAIRS[n >> 12]! + B64_PAIRS[n & 4095]!;
+  }
+  for (let i = whole; i < bytes.length; i += 3) {
     const n = (bytes[i]! << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
     out += B64[n >> 18]! + B64[(n >> 12) & 63]!;
     if (i + 1 < bytes.length) out += B64[(n >> 6) & 63]!;
-    if (i + 2 < bytes.length) out += B64[n & 63]!;
   }
   return out;
 }
@@ -193,23 +200,40 @@ export type BridgeRequest =
    * Messages of one conversation run one after the other. `newConversationId` is chosen by the phone, so that it can
    * send more messages before the first reply: the first one starts the conversation, and the others continue it.
    */
-  | { op: 'chat'; agentId: string; text: string; conversationId?: string; newConversationId?: string; sessionId?: string }
+  | { op: 'chat'; agentId: string; text: string; conversationId?: string; newConversationId?: string; sessionId?: string; attachments?: string[] }
+  /** One piece of a picture, a JPEG in standard base64. The phone chooses the id, and names it in `attachments` of a message. */
+  | { op: 'attach'; id: string; index: number; total: number; data: string }
   | { op: 'sessions' }
-  /** Messages are left out if nothing changed since `known`, an earlier `updatedAt`. */
-  | { op: 'history'; agentId: string; sessionId: string; known?: number }
+  /**
+   * Messages are left out if nothing changed since `known`, an earlier `updatedAt`. With `seen`, an earlier `version`,
+   * the computer answers once something is different from then, or after `HOLD_MS`.
+   */
+  | { op: 'history'; agentId: string; sessionId: string; known?: number; seen?: string }
   /**
    * Types into the terminal in which a session is open, or presses Escape there. With `queue`, the message waits
    * on the computer until the agent is done, and `history` lists it until then. `unqueue` takes it back.
    */
-  | { op: 'type'; agentId: string; sessionId: string; text: string; queue?: boolean }
+  | { op: 'type'; agentId: string; sessionId: string; text: string; queue?: boolean; attachments?: string[] }
   | { op: 'unqueue'; sessionId: string; messageId: string }
   | { op: 'interrupt'; agentId: string; sessionId: string }
   /** Asks about chat requests without live events. Text and tools are only returned for `detail`. */
   | { op: 'progress'; requestIds: string[]; detail?: string }
   | { op: 'approve'; approvalId: string; allow: boolean }
+  /** Takes a picture of the computer's screen. `display` counts from 0, the main one. */
+  | { op: 'screenshot'; display?: number }
   /** The phone is done with an invitation from `sessions`. The id is the one in the pairing code. */
   | { op: 'invitation-done'; deviceId: string }
   | { op: 'unpair' };
+
+/** How long the computer waits for news before it answers `history`. */
+export const HOLD_MS = 20_000;
+
+/** Pictures are made this small on the phone, as JPEG. */
+export const MAX_ATTACHMENT_BYTES = 200 * 1024;
+/** Per message. */
+export const MAX_ATTACHMENTS = 4;
+/** Characters of base64 in one `attach`. Blocks refuses requests of about 30 KB, and encryption adds a third. */
+export const ATTACHMENT_PIECE = 18_000;
 
 /** Blocks status message that tells the phone the bridge has started on its request. */
 export const RECEIVED = 'received';
@@ -224,19 +248,27 @@ export type BridgeEvent =
 /** Authoritative outcome, sent as Blocks artifacts when the request ends. */
 export type BridgeResult =
   | { ok: true; op: 'claim'; publicKey: string; computerName: string; agents: AgentInfo[] }
-  /** `canQueue` is missing on older bridges, which refuse messages while the agent works. */
-  | { ok: true; op: 'info'; computerName: string; agents: AgentInfo[]; canQueue?: boolean }
+  /**
+   * `canQueue` is missing on older bridges, which refuse messages while the agent works.
+   * `canAttach` is missing on older bridges, which do not take pictures.
+   * `canScreenshot` is missing on older bridges, and false on computers without a screen.
+   */
+  | { ok: true; op: 'info'; computerName: string; agents: AgentInfo[]; canQueue?: boolean; canScreenshot?: boolean; canAttach?: boolean }
   | { ok: true; op: 'chat'; text: string; conversationId: string }
   /** `invitations` are pairing codes of computers that the user added from this one. */
   | { ok: true; op: 'sessions'; sessions: SessionInfo[]; invitations?: string[] }
   | { ok: true; op: 'invitation-done' }
+  | { ok: true; op: 'attach' }
   | { ok: true; op: 'type' }
   | { ok: true; op: 'unqueue' }
   | { ok: true; op: 'interrupt' }
-  | { ok: true; op: 'history'; state: SessionState; canType: boolean; updatedAt: number; messages?: HistoryItem[]; queued?: QueuedMessage[] }
+  /** `version` changes with anything else in here. It is missing on older bridges, which always answer right away. */
+  | { ok: true; op: 'history'; state: SessionState; canType: boolean; updatedAt: number; messages?: HistoryItem[]; queued?: QueuedMessage[]; version?: string }
   /** Requests that are not listed have ended. */
   | { ok: true; op: 'progress'; running: Progress[] }
   | { ok: true; op: 'approve' }
+  /** `image` is a JPEG in standard base64. `displays` is how many there are to choose from. */
+  | { ok: true; op: 'screenshot'; image: string; width: number; height: number; display: number; displays: number }
   | { ok: true; op: 'unpair' }
   /** `isKeyUnknown`: the request was not read and did not run, because its one-time key is gone. */
   | { ok: false; error: string; conversationId?: string; isKeyUnknown?: boolean };

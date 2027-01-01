@@ -1,6 +1,7 @@
 /** Finds the tmux pane in which a program runs, and types into it. */
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
+import { connect } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isWindows } from '../windows.ts';
@@ -11,6 +12,14 @@ export interface Pane {
   id: string;
 }
 
+/** For looking around, which happens often. Live replies to other chats go on in the meantime. */
+function look(command: string, args: string[]): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    execFile(command, args, { encoding: 'utf8', env: childEnv(), timeout: 3000 }, (error, stdout) => resolve(error ? undefined : stdout));
+  });
+}
+
+/** For typing. Nothing else may come between the steps, because they share a buffer. */
 function run(command: string, args: string[], input?: string): string | undefined {
   const { status, stdout } = spawnSync(command, args, { encoding: 'utf8', input, env: childEnv(), timeout: 3000 });
   return status === 0 ? stdout : undefined;
@@ -26,11 +35,30 @@ function sockets(): string[] {
   }
 }
 
+/** tmux leaves the sockets of servers that have ended. Starting tmux for each of those would take long. */
+function isAlive(path: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect(path);
+    const finish = (alive: boolean) => {
+      socket.destroy();
+      resolve(alive);
+    };
+    socket.setTimeout(1000, () => finish(false));
+    socket.on('connect', () => finish(true));
+    socket.on('error', () => finish(false));
+  });
+}
+
 /** Panes by terminal, e.g. "ttys003". */
-export function listPanes(): Map<string, Pane> {
+export async function listPanes(): Promise<Map<string, Pane>> {
   const panes = new Map<string, Pane>();
-  for (const socket of sockets()) {
-    const list = run('tmux', ['-S', socket, 'list-panes', '-a', '-F', '#{pane_tty} #{pane_id}']) ?? '';
+  const lists = await Promise.all(
+    sockets().map(async (socket) => {
+      const list = (await isAlive(socket)) && (await look('tmux', ['-S', socket, 'list-panes', '-a', '-F', '#{pane_tty} #{pane_id}']));
+      return { socket, list: list || '' };
+    }),
+  );
+  for (const { socket, list } of lists) {
     for (const line of list.split('\n').filter(Boolean)) {
       const [tty, id] = line.split(' ') as [string, string];
       panes.set(tty.replace('/dev/', ''), { socket, id });
@@ -40,9 +68,10 @@ export function listPanes(): Map<string, Pane> {
 }
 
 /** Undefined if the program is not in tmux, or is suspended: then the text would go to the shell. */
-export function findPane(pid: number, panes = listPanes()): Pane | undefined {
+export async function findPane(pid: number, known?: Map<string, Pane>): Promise<Pane | undefined> {
+  const panes = known ?? (await listPanes());
   if (panes.size === 0) return undefined;
-  const [state, tty] = (run('ps', ['-o', 'stat=,tty=', '-p', String(pid)]) ?? '').trim().split(/\s+/);
+  const [state, tty] = ((await look('ps', ['-o', 'stat=,tty=', '-p', String(pid)])) ?? '').trim().split(/\s+/);
   return state?.includes('+') && tty ? panes.get(tty) : undefined;
 }
 

@@ -28,6 +28,7 @@ import { connect, registerAgent, signIn, unregisterAgent } from './blocks.ts';
 import { JOIN_RESULT, joinOverSsh, type JoinRequest, type JoinResult, redact } from './computers.ts';
 import { claimInstance, readStatus } from './instance.ts';
 import { hasScreen, openInBrowser, servePairingPage, startDetached } from './pairing-page.ts';
+import { askHelper, buildHelper, isHelperSupported, removeHelper } from './screen-helper.ts';
 import { BridgeServer } from './server.ts';
 import { installSkill, removeSkill } from './skill.ts';
 import { Store } from './store.ts';
@@ -49,6 +50,8 @@ const HELP = `Phone to Agent: reach the agents on this computer from your phone.
                                       Set up another computer over SSH. Your phones get it by themselves
   phone-to-agent devices              List paired phones
   phone-to-agent revoke <device>      Remove a phone
+
+  phone-to-agent allow-screen         Mac only: let your phones see the screen of this computer
 
   phone-to-agent agents               List agents. Installed ones are found automatically
   phone-to-agent add <type> [options] [-- extra agent arguments]
@@ -239,7 +242,10 @@ async function start(): Promise<void> {
   }
   writeWrapper();
   console.log('Starting in the background...');
-  await startBackground({ command: [...ownCommand(), 'run', '--background'], path: process.env.PATH ?? '', home: store.dir, log: logFile() });
+  const [node, script] = ownCommand() as [string, string];
+  // On a Mac, the service may see the screen. This keeps other programs from attaching a debugger to it.
+  const options = process.platform === 'darwin' ? ['--disable-sigusr1'] : [];
+  await startBackground({ command: [node, ...options, script, 'run', '--background'], path: process.env.PATH ?? '', home: store.dir, log: logFile() });
   for (let i = 0; i < 60; i++) {
     await sleep(500);
     if ((await readStatus(store.dir)) === 'online') {
@@ -290,6 +296,7 @@ async function uninstall(): Promise<void> {
     }
   }
   removeSkill();
+  await removeHelper(store.dir);
   store.removeAll();
   console.log('Removed. The Blocks API key still exists; delete it at https://app.blocks.ai/manage/api-keys');
 }
@@ -460,6 +467,18 @@ async function joinAccount(): Promise<void> {
   console.log(`${JOIN_RESULT}${JSON.stringify(result)}`);
 }
 
+async function allowScreen(): Promise<void> {
+  if (process.platform !== 'darwin') return console.log('Only a Mac needs this.');
+  if (!isHelperSupported()) throw new Error('This needs macOS 14 or later.');
+  console.log('Preparing the app "Phone to Agent Screen"...');
+  const reply = await askHelper(await buildHelper(store.dir), ['allow']);
+  if ('allowed' in reply) return console.log('Ready. Tap "Screen" in the app on your phone.');
+  if (!('error' in reply) || reply.error !== 'not-allowed') throw new Error('It is allowed, but the computer could not take a picture of its screen.');
+  console.log(`macOS asks for your permission on the screen of this computer. Turn on "Phone to Agent Screen" in
+System Settings > Privacy & Security > Screen & System Audio Recording. "node" does not need it.
+To check that it works, run this again.`);
+}
+
 function devices(): void {
   const list = store.listDevices();
   if (!list.length) console.log('No phones paired.');
@@ -541,6 +560,7 @@ const commands: Record<string, () => void | Promise<void>> = {
   'pairing-page': showPairingPage,
   'add-computer': addComputer,
   join: joinAccount,
+  'allow-screen': allowScreen,
   devices,
   revoke: () => revoke(rest[0]),
   agents: listAgents,

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { AgentCard, AgentInstanceHandle } from '@blocks-network/sdk';
-import { RECEIVED } from '@phone-to-agent/protocol';
+import { RECEIVED, type SealedEvent } from '@phone-to-agent/protocol';
 import { isInstalled } from './agents/detect.ts';
 import { commandLine } from './agents/process.ts';
 import { chooseInBrowser } from './pairing-page.ts';
@@ -193,6 +193,57 @@ async function waitUntilReachable(pubnub: AgentInstanceHandle['pubnub']): Promis
   await sleep(500); // lets Blocks notice
 }
 
+interface EventStream {
+  write(event: SealedEvent): void;
+  end(): Promise<void>;
+}
+
+/** A stream that takes events before it is open. Live events are optional: without them, the result still arrives. */
+export function openStream(create: () => Promise<EventStream>): EventStream {
+  let early: SealedEvent[] = [];
+  let stream: EventStream | undefined;
+  let isBroken = false;
+  const fail = (error: unknown) => {
+    if (!isBroken) console.warn(`No live events for this request: ${error instanceof Error ? error.message : String(error)}`);
+    isBroken = true;
+    early = [];
+  };
+  const write = (event: SealedEvent) => {
+    if (isBroken) return;
+    if (!stream) return void early.push(event);
+    try {
+      stream.write(event);
+    } catch (error) {
+      fail(error);
+    }
+  };
+  const opened = create().then((created) => {
+    stream = created;
+    for (const event of early) write(event);
+    early = [];
+  }, fail);
+  return {
+    write,
+    end: async () => {
+      await opened;
+      await stream?.end();
+    },
+  };
+}
+
+/** The phone gives up after 40 seconds without a sign. */
+const REPEAT_AFTER_MS = [3000, 10_000, 25_000];
+
+/**
+ * Tells the phone that the request has arrived. The SDK on the phone misses what is said while it still connects, so
+ * this is repeated. Returns a function that ends that.
+ */
+export function acknowledge(report: (status: string) => void): () => void {
+  report(RECEIVED);
+  const timers = REPEAT_AFTER_MS.map((delay) => setTimeout(() => report(RECEIVED), delay));
+  return () => timers.forEach((timer) => clearTimeout(timer));
+}
+
 /** Goes online. Resolves with a function that disconnects. */
 export async function connect(config: Config, server: BridgeServer): Promise<() => void> {
   process.env.BLOCKS_API_KEY = config.apiKey; // the SDK only reads it from here
@@ -206,12 +257,16 @@ export async function connect(config: Config, server: BridgeServer): Promise<() 
     handler: async (task, ctx) => {
       const text = task.requestParts?.find((part) => part.partId === 'request')?.text ?? '';
       const signal = ctx?.cancelSignal ?? new AbortController().signal;
-      const stream = ctx?.hasStream ? await ctx.createStream({ maxLatencyMs: 50 }) : undefined;
+      // Opening the stream takes a few round trips. The agent starts in the meantime, and early events wait.
+      const stream = ctx?.hasStream ? openStream(() => ctx.createStream({ maxLatencyMs: 50 })) : undefined;
+      let stopRepeating = () => {};
       try {
-        // The status tells the phone that the computer is online and has the request.
-        const chunks = await server.handle(text, signal, (event) => stream?.write(event), () => ctx?.reportStatus(RECEIVED));
+        const chunks = await server.handle(text, signal, (event) => stream?.write(event), () => {
+          if (ctx) stopRepeating = acknowledge((status) => ctx.reportStatus(status));
+        });
         return { artifacts: chunks.map((data) => ({ data, mimeType: 'text/plain', outputId: 'result' })) };
       } finally {
+        stopRepeating();
         await stream?.end();
       }
     },

@@ -68,10 +68,10 @@ export class Store {
       rmSync(join(this.dir, name), { force: true });
     }
     if (isWindows) {
-      for (const name of ['devices', 'sessions']) rmSync(join(this.dir, name), { recursive: true, force: true });
+      for (const name of ['devices', 'sessions', 'attachments']) rmSync(join(this.dir, name), { recursive: true, force: true });
       return removeAfterExit(['bin', 'app', 'node'].map((name) => join(this.dir, name)), this.dir);
     }
-    for (const name of ['devices', 'sessions', 'bin', 'app', 'node']) rmSync(join(this.dir, name), { recursive: true, force: true });
+    for (const name of ['devices', 'sessions', 'attachments', 'bin', 'app', 'node']) rmSync(join(this.dir, name), { recursive: true, force: true });
     if (existsSync(this.dir) && readdirSync(this.dir).length === 0) rmdirSync(this.dir);
   }
 
@@ -100,6 +100,7 @@ export class Store {
 
   removeDevice(id: string): void {
     rmSync(join(this.dir, 'devices', `${id}.json`), { force: true });
+    rmSync(join(this.dir, 'attachments', id), { recursive: true, force: true });
   }
 
   readConversation(id: string): Conversation | undefined {

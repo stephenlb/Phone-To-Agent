@@ -2,6 +2,7 @@
 import { TaskClient, textPart, type TaskSession } from '@blocks-network/sdk';
 import {
   type AgentInfo,
+  ATTACHMENT_PIECE,
   type BridgeEvent,
   type BridgeRequest,
   type BridgeResult,
@@ -9,8 +10,10 @@ import {
   deriveDeviceKey,
   fromBase64Url,
   generateKeyPair,
+  HOLD_MS,
   type Progress,
   RECEIVED,
+  randomId,
   ReplyOpener,
   type SealedEvent,
   type SessionInfo,
@@ -65,6 +68,8 @@ export interface ChatOptions {
   newConversationId?: string;
   /** Continues a session that was started on the computer. */
   sessionId?: string;
+  /** Ids from `attach`. */
+  attachments?: string[];
   /** Stops the agent. */
   signal?: AbortSignal;
   /** Drops the live connection but lets the agent go on. Takes effect once the computer has the message. */
@@ -79,7 +84,10 @@ type Success<Op> = Extract<BridgeResult, { ok: true; op: Op }>;
 type Failure = Extract<BridgeResult, { ok: false }>;
 export type ChatResult = Success<'chat'> | Failure;
 
+const UPLOADS = 3;
 const OFFLINE_AFTER_MS = 40_000;
+/** How much later than promised an answer may arrive. */
+const LATE_MS = 15_000;
 /** Older one-time keys are used first, and the computer drops very old ones. */
 const MAX_ONE_TIME_KEYS = 10;
 /** Must be well below the time for which the computer remembers requests. */
@@ -100,15 +108,19 @@ export class Connection {
   private client: Promise<TaskClient> | undefined;
   /** The computer's public keys for the next messages. Kept in memory only, so none is used twice. */
   private oneTimeKeys: string[] = [];
-  private fetchingKeys: Promise<unknown> | undefined;
+  private fetchingInfo: Promise<Success<'info'>> | undefined;
 
   constructor(credentials: Credentials) {
     this.credentials = credentials;
     this.key = fromBase64Url(credentials.key);
   }
 
-  async info(): Promise<Success<'info'>> {
-    return this.expect('info', await this.request({ op: 'info' }));
+  /** Also fetches keys. Requests that need some at the same time share it. */
+  info(): Promise<Success<'info'>> {
+    this.fetchingInfo ??= this.request({ op: 'info' })
+      .then((result) => this.expect('info', result))
+      .finally(() => (this.fetchingInfo = undefined));
+    return this.fetchingInfo;
   }
 
   async claim(publicKey: string, deviceName: string): Promise<Success<'claim'>> {
@@ -128,17 +140,37 @@ export class Connection {
     this.expect('invitation-done', await this.request({ op: 'invitation-done', deviceId }));
   }
 
-  /** The latest messages of such a session, unless nothing changed since `known`. */
-  async history(agentId: string, sessionId: string, known?: number): Promise<Success<'history'>> {
-    return this.expect('history', await this.request({ op: 'history', agentId, sessionId, known }));
+  /**
+   * The latest messages of such a session, unless nothing changed since `known`. With `seen`, the `version` of an
+   * earlier answer, the computer answers once there is news. Aborting stops waiting, with a `DetachedError`.
+   */
+  async history(agentId: string, sessionId: string, known?: number, seen?: string, signal?: AbortSignal): Promise<Success<'history'>> {
+    const detach = new AbortController();
+    const leave = () => detach.abort();
+    if (signal?.aborted) leave();
+    signal?.addEventListener('abort', leave, { once: true });
+    // The computer may fall asleep while it waits for news. Then no answer comes.
+    const timer = setTimeout(leave, HOLD_MS + LATE_MS);
+    let pending: PendingRequest | undefined;
+    try {
+      const onSent = (sent: PendingRequest) => (pending = sent);
+      return this.expect('history', await this.request({ op: 'history', agentId, sessionId, known, seen }, { detach: detach.signal, onSent }));
+    } catch (error) {
+      if (!(error instanceof DetachedError)) throw error;
+      if (pending) this.cancel(pending).catch(() => {}); // frees its place on the computer
+      throw signal?.aborted ? error : new OfflineError();
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', leave);
+    }
   }
 
   /**
    * Types into a session that is open in a terminal. Its history then shows what happens.
    * With `queue`, the computer keeps the message until the agent is done.
    */
-  async type(agentId: string, sessionId: string, text: string, queue?: boolean): Promise<void> {
-    this.expect('type', await this.request({ op: 'type', agentId, sessionId, text, queue }));
+  async type(agentId: string, sessionId: string, text: string, queue?: boolean, attachments?: string[]): Promise<void> {
+    this.expect('type', await this.request({ op: 'type', agentId, sessionId, text, queue, attachments }));
   }
 
   /** Takes back a message that waits for such a session. */
@@ -168,9 +200,31 @@ export class Connection {
     this.expect('approve', await this.request({ op: 'approve', approvalId, allow }));
   }
 
+  /** A picture of the computer's screen, as it is now. */
+  async screenshot(display?: number): Promise<Success<'screenshot'>> {
+    return this.expect('screenshot', await this.request({ op: 'screenshot', display }));
+  }
+
+  /** Sends a picture, a JPEG in base64, for a later message. Returns its id. */
+  async attach(picture: string): Promise<string> {
+    const id = randomId();
+    const total = Math.ceil(picture.length / ATTACHMENT_PIECE);
+    let next = 0;
+    const work = async () => {
+      while (next < total) {
+        const index = next++;
+        const data = picture.slice(index * ATTACHMENT_PIECE, (index + 1) * ATTACHMENT_PIECE);
+        this.expect('attach', await this.request({ op: 'attach', id, index, total, data }));
+      }
+    };
+    // Few at a time, because phones allow few connections.
+    await Promise.all(Array.from({ length: UPLOADS }, work));
+    return id;
+  }
+
   async chat(options: ChatOptions): Promise<ChatResult> {
-    const { agentId, text, conversationId, newConversationId, sessionId } = options;
-    const result = await this.request({ op: 'chat', agentId, text, conversationId, newConversationId, sessionId }, options);
+    const { agentId, text, conversationId, newConversationId, sessionId, attachments } = options;
+    const result = await this.request({ op: 'chat', agentId, text, conversationId, newConversationId, sessionId, attachments }, options);
     return result.ok ? this.expect('chat', result) : result;
   }
 
@@ -219,8 +273,7 @@ export class Connection {
     for (;;) {
       const key = this.oneTimeKeys.shift();
       if (key) return key;
-      this.fetchingKeys ??= this.info().finally(() => (this.fetchingKeys = undefined));
-      await this.fetchingKeys;
+      await this.info();
     }
   }
 

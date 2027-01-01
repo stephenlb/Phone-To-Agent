@@ -6,7 +6,6 @@
     .card { fill: #14131a; stroke: #35323f } .i { fill: none; stroke: #a587f7; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round }
     .flow { fill: none; stroke: #7448e0; stroke-width: 3; stroke-linecap: round; stroke-dasharray: 2 10; animation: flow 1s linear infinite }
     @keyframes flow { to { stroke-dashoffset: -12 } }
-    @media (prefers-reduced-motion: reduce) { .flow { animation: none } }
   </style>
   <rect x=".5" y=".5" width="1279" height="259" rx="24" fill="#0d0c11" stroke="#25232c"/>
   <g class="card"><rect x="40" y="44" width="246" height="172" rx="18"/><rect x="358" y="44" width="246" height="172" rx="18"/><rect x="676" y="44" width="246" height="172" rx="18"/><rect x="994" y="44" width="246" height="172" rx="18"/></g>

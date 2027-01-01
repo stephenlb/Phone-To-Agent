@@ -102,9 +102,9 @@ const hasTmux = spawnSync('tmux', ['-V']).status === 0;
 test('typing into a terminal: lines stay together, and never reach the shell', { skip: !hasTmux }, async () => {
   const name = `p2a-test-${process.pid}`;
   const tmux = (...args: string[]) => spawnSync('tmux', ['-L', name, ...args], { encoding: 'utf8' }).stdout;
-  const until = async <T>(find: () => T | undefined | false): Promise<T> => {
+  const until = async <T>(find: () => T | undefined | false | Promise<T | undefined | false>): Promise<T> => {
     for (let i = 0; i < 100; i++) {
-      const found = find();
+      const found = await find();
       if (found) return found;
       await sleep(50);
     }
@@ -125,7 +125,7 @@ test('typing into a terminal: lines stay together, and never reach the shell', {
     await until(() => screen().includes(String.raw`"\u001b"`));
     // Suspended, the shell has the terminal.
     process.kill(pid, 'SIGTSTP');
-    await until(() => !findPane(pid, listPanes()));
+    await until(async () => !(await findPane(pid, await listPanes())));
     process.kill(pid, 'SIGCONT');
   } finally {
     tmux('kill-server');

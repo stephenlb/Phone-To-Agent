@@ -1,18 +1,14 @@
-/** Small movements that answer a touch or show progress. They stay still if the user prefers less motion. */
+/** Small movements that answer a touch or show progress. */
 import { type ReactNode, useEffect, useState } from 'react';
-import { AccessibilityInfo, Animated, Easing, Platform, Pressable, type PressableProps, type StyleProp, StyleSheet, View, type ViewStyle } from 'react-native';
+import { Animated, Easing, Platform, Pressable, type PressableProps, type StyleProp, StyleSheet, View, type ViewStyle } from 'react-native';
 
 const useNativeDriver = Platform.OS !== 'web'; // browsers have none
-
-let isReduced = false;
-AccessibilityInfo.isReduceMotionEnabled().then((value) => (isReduced = value)).catch(() => {});
-AccessibilityInfo.addEventListener('reduceMotionChanged', (value) => (isReduced = value));
 
 /** A button that gives way a little under the finger. */
 export function Springy({ style, children, ...props }: Omit<PressableProps, 'style' | 'children'> & { style?: StyleProp<ViewStyle>; children: ReactNode }) {
   const [scale] = useState(() => new Animated.Value(1));
   const to = (toValue: number) => {
-    if (!isReduced || toValue === 1) Animated.spring(scale, { toValue, useNativeDriver, speed: 40, bounciness: toValue === 1 ? 10 : 0 }).start();
+    Animated.spring(scale, { toValue, useNativeDriver, speed: 40, bounciness: toValue === 1 ? 10 : 0 }).start();
   };
   return (
     <Animated.View style={{ transform: [{ scale }] }}>
@@ -25,7 +21,7 @@ export function Springy({ style, children, ...props }: Omit<PressableProps, 'sty
 
 /** Lets new content rise into place. */
 export function Appear({ animate = true, children }: { animate?: boolean; children: ReactNode }) {
-  const [isMoving] = useState(() => animate && !isReduced);
+  const [isMoving] = useState(animate);
   const [progress] = useState(() => new Animated.Value(isMoving ? 0 : 1));
   useEffect(() => {
     if (!isMoving) return;
@@ -39,7 +35,6 @@ export function Appear({ animate = true, children }: { animate?: boolean; childr
 export function Dots({ color }: { color: string }) {
   const [time] = useState(() => new Animated.Value(0));
   useEffect(() => {
-    if (isReduced) return;
     const loop = Animated.loop(Animated.timing(time, { toValue: 1, duration: 1100, easing: Easing.linear, useNativeDriver }));
     loop.start();
     return () => loop.stop();

@@ -16,20 +16,23 @@ interface RowProps {
   activeText?: string;
   /** What a tap does: open something that exists, or start something new. */
   action?: 'open' | 'new';
+  /** It is open next to the list. */
+  isSelected?: boolean;
   onPress: () => void;
   onLongPress?: () => void;
 }
 
-export function Row({ icon, title, idleText, activity, count = 1, activeText, action = 'open', onPress, onLongPress }: RowProps) {
+export function Row({ icon, title, idleText, activity, count = 1, activeText, action = 'open', isSelected = false, onPress, onLongPress }: RowProps) {
   const theme = useTheme();
   const inChats = count > 1 ? ` in ${count} chats` : '';
   const subtitle = { idle: idleText, working: activeText ?? `Working${inChats}`, permission: activeText ?? 'Needs your permission' }[activity];
   return (
     <Pressable
       accessibilityRole="button"
+      aria-current={isSelected ? 'page' : undefined}
       onPress={onPress}
       onLongPress={onLongPress}
-      style={({ pressed }) => [styles.row, pressed && { backgroundColor: theme.raised }]}
+      style={({ pressed }) => [styles.row, (pressed || isSelected) && { backgroundColor: theme.raised }]}
     >
       {icon}
       <View style={styles.rowText}>

@@ -10,6 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { SessionState } from '@phone-to-agent/protocol';
 import WebSocket from 'ws';
 import { isWindows } from './windows.ts';
+import { picturesIn } from './attachments.ts';
 
 const TIMEOUT_MS = 5000;
 const START_MS = 2000;
@@ -120,7 +121,7 @@ export async function listLoaded(): Promise<Map<string, Loaded>> {
 }
 
 const startTurn = (server: Server, session: string, text: string) =>
-  server.call('turn/start', { threadId: session, input: [{ type: 'text', text, text_elements: [] }] });
+  server.call('turn/start', { threadId: session, input: [{ type: 'text', text, text_elements: [] }, ...picturesIn(text).map((path) => ({ type: 'localImage', path }))] });
 
 async function interrupt(server: Server, session: string): Promise<void> {
   const { data } = await server.call('thread/turns/list', { threadId: session, limit: 1, sortDirection: 'desc' });

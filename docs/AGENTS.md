@@ -46,6 +46,9 @@ that out, add Claude with `--no-approvals`.
 
 ## Custom agents
 
+A picture from the phone is a file. The message names it at the end, in a line of its own:
+`[Picture from the phone: /path/to/file.jpg]`.
+
 Any program works. For each message, the bridge starts your command in `--cwd`, writes the message to stdin, and
 shows what it prints to stdout, live.
 

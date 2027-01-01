@@ -8,9 +8,11 @@ import {
   deriveDeviceKey,
   fromBase64Url,
   generateKeyPair,
+  HOLD_MS,
   openRequest,
   parseEnvelope,
   type Progress,
+  type QueuedMessage,
   randomId,
   ReplySealer,
   type SealedEvent,
@@ -19,8 +21,10 @@ import {
 import { setTimeout as sleep } from 'node:timers/promises';
 import { adapters, type AgentConfig } from './agents/index.ts';
 import { pressEscape, typeInto } from './agents/panes.ts';
-import { findSession, listSessions, readHistory, type Session } from './agents/sessions.ts';
+import { findSession, hasNews, listSessions, readHistory, type Session } from './agents/sessions.ts';
+import { Attachments } from './attachments.ts';
 import { OneTimeKeys } from './one-time-keys.ts';
+import { canTakeScreenshot, takeScreenshot } from './screenshot.ts';
 import type { Config, Conversation, Device, Store } from './store.ts';
 import { TypingQueue } from './typing-queue.ts';
 
@@ -32,6 +36,11 @@ const EVENT_FLUSH_MS = 100;
 const APPROVAL_TIMEOUT_MS = 30 * 60_000;
 /** Each waiting message occupies a slot, and answers to permission requests need free ones. See CONCURRENCY. */
 const MAX_WAITING = 16;
+/** Requests that wait for news occupy slots too. Above this, they are answered right away. */
+const MAX_HOLDING = 8;
+const NEWS_CHECK_MS = 250;
+/** Some changes, such as a question in the terminal, do not show in the file. Noticing them starts a program. */
+const STATE_CHECK_MS = 2000;
 const ID = /^[A-Za-z0-9_-]{22}$/;
 
 interface OpenApproval {
@@ -45,20 +54,26 @@ type RunningProgress = Progress & Required<Pick<Progress, 'text' | 'tools'>>;
 export class BridgeServer {
   private readonly store: Store;
   private readonly findAgents: () => void;
+  private readonly takeScreenshot: typeof takeScreenshot;
   private readonly oneTimeKeys = new OneTimeKeys();
   /** Resolves when the last message of a conversation is done, by conversation id. */
   private readonly lastTurns = new Map<string, Promise<void>>();
   /** Chat messages that wait for an earlier one. */
   private waiting = 0;
+  /** `history` requests that wait for news. */
+  private holding = 0;
   private readonly typing: TypingQueue;
+  private readonly attachments: Attachments;
   private readonly approvals = new Map<string, OpenApproval>();
   /** Chat requests in progress or waiting, by request id. */
   private readonly running = new Map<string, { deviceId: string; progress: RunningProgress }>();
 
   /** `findAgents` adds agents that were installed since. */
-  constructor(store: Store, findAgents: () => void = () => {}) {
+  constructor(store: Store, findAgents: () => void = () => {}, screenshot = takeScreenshot) {
+    this.takeScreenshot = screenshot;
     this.store = store;
     this.findAgents = findAgents;
+    this.attachments = new Attachments(store.dir);
     this.typing = new TypingQueue(
       (...message) => this.typeWhenIdle(...message),
       (deviceId) => this.store.readDevice(deviceId) !== undefined,
@@ -131,7 +146,7 @@ export class BridgeServer {
         return { ok: true, op: 'claim', publicKey, computerName: config.computerName, agents: agentInfo(config) };
       }
       case 'info':
-        return { ok: true, op: 'info', computerName: config.computerName, agents: agentInfo(config), canQueue: true };
+        return { ok: true, op: 'info', computerName: config.computerName, agents: agentInfo(config), canQueue: true, canScreenshot: canTakeScreenshot(), canAttach: true };
       case 'unpair':
         this.store.removeDevice(device.id);
         console.log(`${JSON.stringify(device.name)} unpaired itself.`);
@@ -151,15 +166,16 @@ export class BridgeServer {
       }
       case 'history': {
         const agent = findAgent(config, request.agentId);
-        const session = await findSession(agent, request.sessionId);
+        let session = await findSession(agent, request.sessionId);
+        if (request.seen !== undefined) session = await this.waitForNews(device.id, agent, session, request.seen, signal);
         const { state, updatedAt } = session;
         const messages = updatedAt === request.known ? undefined : readHistory(agent, session);
         const queued = this.typing.list(device.id, request.sessionId);
-        return { ok: true, op: 'history', state, canType: canType(session), updatedAt, messages, queued };
+        return { ok: true, op: 'history', state, canType: canType(session), updatedAt, messages, queued, version: versionOf(session, queued) };
       }
       case 'type': {
-        const { agentId, sessionId, text, queue } = request;
-        if (typeof text !== 'string' || !text.trim()) throw new Error('The message is empty.');
+        const { agentId, sessionId, queue } = request;
+        const text = this.attachments.compose(device.id, request.text, request.attachments);
         const agent = findAgent(config, agentId);
         const session = await findSession(agent, sessionId);
         if (!canType(session)) throw new Error(NOT_OPEN);
@@ -170,6 +186,9 @@ export class BridgeServer {
         } else await enterText(agent, session, text);
         return { ok: true, op: 'type' };
       }
+      case 'attach':
+        this.attachments.add(device.id, request);
+        return { ok: true, op: 'attach' };
       case 'unqueue':
         this.typing.remove(device.id, request.sessionId, request.messageId);
         return { ok: true, op: 'unqueue' };
@@ -196,8 +215,37 @@ export class BridgeServer {
         open.answer(request.allow === true);
         return { ok: true, op: 'approve' };
       }
+      case 'screenshot': {
+        const { display = 0 } = request;
+        if (!Number.isInteger(display) || display < 0) throw new Error('Unexpected request.');
+        return { ok: true, op: 'screenshot', ...(await this.takeScreenshot(display, signal, this.store.dir)) };
+      }
       default:
         throw new Error('This computer runs an older bridge that does not know this request. Please update it.');
+    }
+  }
+
+  /** Resolves with the session once it is different from what the phone has seen, or after a while. */
+  private async waitForNews(deviceId: string, agent: AgentConfig, session: Session, seen: string, signal: AbortSignal): Promise<Session> {
+    const version = () => versionOf(session, this.typing.list(deviceId, session.id));
+    if (version() !== seen || this.holding >= MAX_HOLDING) return session;
+    this.holding++;
+    try {
+      const until = Date.now() + HOLD_MS;
+      let checkedAt = Date.now();
+      while (Date.now() < until) {
+        await sleep(NEWS_CHECK_MS, undefined, { signal });
+        if (Date.now() - checkedAt >= STATE_CHECK_MS || hasNews(session)) {
+          session = await findSession(agent, session.id);
+          checkedAt = Date.now();
+          // It may have been revoked in the meantime.
+          if (!this.store.readDevice(deviceId)) throw new Error('This phone is not paired with this computer.');
+        }
+        if (version() !== seen) break;
+      }
+      return session;
+    } finally {
+      this.holding--;
     }
   }
 
@@ -223,7 +271,7 @@ export class BridgeServer {
     events: EventBuffer,
   ): Promise<BridgeResult> {
     findAgent(this.store.readConfig(), request.agentId);
-    if (typeof request.text !== 'string' || !request.text.trim()) throw new Error('The message is empty.');
+    const message = { ...request, text: this.attachments.compose(device.id, request.text, request.attachments) };
     const conversationId = request.conversationId ?? request.newConversationId ?? randomId();
     if (!ID.test(conversationId)) throw new Error('Unexpected request.');
 
@@ -253,7 +301,7 @@ export class BridgeServer {
         // Much may have changed in the meantime.
         if (!this.store.readDevice(device.id)) throw new Error('This phone is not paired with this computer.');
       }
-      return await this.runTurn(device, conversationId, request, progress, signal, events);
+      return await this.runTurn(device, conversationId, message, progress, signal, events);
     } finally {
       this.running.delete(requestId);
       end();
@@ -346,6 +394,10 @@ export class BridgeServer {
 
 const NOT_OPEN = 'This session is no longer open in a terminal that can be reached.';
 
+/** Different whenever the phone would show something different. */
+const versionOf = (session: Session, queued: QueuedMessage[] | undefined) =>
+  JSON.stringify([session.updatedAt, session.state, canType(session), queued?.map(({ id, error }) => [id, error])]);
+
 const canType = ({ link, pane }: Session) => link !== undefined || pane !== undefined;
 
 async function enterText(agent: AgentConfig, session: Session, text: string): Promise<void> {
@@ -390,12 +442,13 @@ function agentInfo(config: Config): AgentInfo[] {
   return config.agents.map(({ id, name, type }) => ({ id, name, type }));
 }
 
-/** Merges bursts of small text deltas into fewer messages. */
+/** Merges bursts of small text deltas into fewer messages. The first one after a pause goes out right away. */
 class EventBuffer {
   private readonly sealer: ReplySealer;
   private readonly send: (event: SealedEvent) => void;
   private text = '';
   private timer: NodeJS.Timeout | undefined;
+  private sentAt = 0;
 
   constructor(sealer: ReplySealer, send: (event: SealedEvent) => void) {
     this.sealer = sealer;
@@ -405,7 +458,9 @@ class EventBuffer {
   push(event: BridgeEvent): void {
     if (event.type === 'delta') {
       this.text += event.text;
-      this.timer ??= setTimeout(() => this.flush(), EVENT_FLUSH_MS);
+      const wait = this.sentAt + EVENT_FLUSH_MS - Date.now();
+      if (wait <= 0) this.flush();
+      else this.timer ??= setTimeout(() => this.flush(), Math.min(wait, EVENT_FLUSH_MS));
     } else {
       this.flush();
       this.send(this.sealer.event(event));
@@ -415,7 +470,9 @@ class EventBuffer {
   flush(): void {
     clearTimeout(this.timer);
     this.timer = undefined;
-    if (this.text) this.send(this.sealer.event({ type: 'delta', text: this.text }));
+    if (!this.text) return;
+    this.sentAt = Date.now();
+    this.send(this.sealer.event({ type: 'delta', text: this.text }));
     this.text = '';
   }
 }

@@ -3,6 +3,7 @@
  * with what it is working on. They are kept in memory only, so that none arrives days later.
  */
 import { setTimeout as sleep } from 'node:timers/promises';
+import { withoutPaths } from './attachments.ts';
 import { type QueuedMessage, randomId } from '@phone-to-agent/protocol';
 
 const MAX_PER_SESSION = 20;
@@ -46,7 +47,7 @@ export class TypingQueue {
   /** What a phone has waiting, and what could not be delivered. Undefined if there is nothing. */
   list(deviceId: string, sessionId: string): QueuedMessage[] | undefined {
     const own = (this.sessions.get(sessionId) ?? []).filter((item) => item.deviceId === deviceId);
-    return own.length > 0 ? own.map(({ id, text, error }) => ({ id, text, error })) : undefined;
+    return own.length > 0 ? own.map(({ id, text, error }) => ({ id, text: withoutPaths(text), error })) : undefined;
   }
 
   remove(deviceId: string, sessionId: string, id: string): void {

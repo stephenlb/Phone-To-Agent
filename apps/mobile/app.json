@@ -43,6 +43,14 @@
         }
       ],
       [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow $(PRODUCT_NAME) to show your agents the pictures that you choose.",
+          "cameraPermission": "Allow $(PRODUCT_NAME) to scan the pairing code on your computer.",
+          "microphonePermission": false
+        }
+      ],
+      [
         "expo-audio",
         {
           "microphonePermission": false,

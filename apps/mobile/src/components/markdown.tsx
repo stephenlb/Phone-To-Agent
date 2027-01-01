@@ -25,6 +25,14 @@ function inline(text: string, theme: Theme): ReactNode[] {
   });
 }
 
+/** One line. While a reply streams in, only the last one is new, and the others are not parsed again. */
+const Line = memo(function Line({ text }: { text: string }) {
+  const theme = useTheme();
+  const heading = /^#{1,6} (.*)$/.exec(text);
+  const content = inline(heading?.[1] ?? text.replace(/^(\s*)[-*] /, '$1• '), theme);
+  return heading ? <Text style={styles.heading}>{content}</Text> : <>{content}</>;
+});
+
 /** One block. While a reply streams in, only its last block changes. */
 const Block = memo(function Block({ text, isCode }: { text: string; isCode: boolean }) {
   const theme = useTheme();
@@ -37,16 +45,12 @@ const Block = memo(function Block({ text, isCode }: { text: string; isCode: bool
   }
   return (
     <Text selectable style={[styles.text, { color: theme.text }]}>
-      {text.split('\n').map((line, index) => {
-        const heading = /^#{1,6} (.*)$/.exec(line);
-        const content = inline(heading?.[1] ?? line.replace(/^(\s*)[-*] /, '$1• '), theme);
-        return (
-          <Fragment key={index}>
-            {index > 0 && '\n'}
-            {heading ? <Text style={styles.heading}>{content}</Text> : content}
-          </Fragment>
-        );
-      })}
+      {text.split('\n').map((line, index) => (
+        <Fragment key={index}>
+          {index > 0 && '\n'}
+          <Line text={line} />
+        </Fragment>
+      ))}
     </Text>
   );
 });

@@ -37,6 +37,7 @@ For a server that the user reaches over SSH, do not install it there. Use `add-c
 | to connect a phone | `phone-to-agent pair` |
 | another computer or server on the phone | `phone-to-agent add-computer user@server` |
 | to see or remove phones | `phone-to-agent devices`, `revoke <device>` |
+| to see this Mac's screen on the phone | `phone-to-agent allow-screen`, then the user allows it on the screen |
 | an agent in another folder | `phone-to-agent add claude --id website --cwd ~/code/website` |
 | to see or remove agents | `phone-to-agent agents`, `remove <id>` |
 | to find out what went wrong | `phone-to-agent logs` |

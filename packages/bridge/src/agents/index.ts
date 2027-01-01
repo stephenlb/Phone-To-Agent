@@ -1,8 +1,10 @@
 /** Adapters that turn each agent CLI into the same small interface. */
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { BridgeEvent } from '@phone-to-agent/protocol';
 import { listLoaded, runInCodex } from '../codex-link.ts';
+import { picturesIn } from '../attachments.ts';
 import { describeApproval } from './approval.ts';
 import { type AgentInput, jsonLines, type RunOptions, runProcess } from './process.ts';
 import { runTerminalAgent } from './terminal.ts';
@@ -190,7 +192,12 @@ const claude: Adapter = (agent, turn) => {
   };
   return runJsonAgent(agent, turn, reply, args, onRecord, (stdin) => {
     input = stdin;
-    send({ type: 'user', message: { role: 'user', content: turn.text } });
+    const pictures = picturesIn(turn.text).map((file) => ({
+      type: 'image',
+      source: { type: 'base64', media_type: 'image/jpeg', data: readFileSync(file, 'base64') },
+    }));
+    const content = pictures.length > 0 ? [{ type: 'text', text: turn.text }, ...pictures] : turn.text;
+    send({ type: 'user', message: { role: 'user', content } });
   });
 };
 
@@ -244,7 +251,7 @@ const codex: Adapter = async (agent, turn) => {
   const reply = new Reply(turn);
   const args = ['exec', '--json', '--skip-git-repo-check', ...(agent.args ?? [])];
   if (turn.session) args.push(turn.fork ? 'fork' : 'resume', turn.session);
-  args.push('-');
+  args.push(...picturesIn(turn.text).map((file) => `--image=${file}`), '-');
   return runJsonAgent(agent, turn, reply, args, (record) => {
     const item = record.item;
     if (record.type === 'thread.started') turn.onSession(record.thread_id);

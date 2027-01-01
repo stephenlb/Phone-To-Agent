@@ -1,18 +1,19 @@
 import type { QueuedMessage } from '@phone-to-agent/protocol';
-import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { type ComponentRef, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, FlatList, Image, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AgentIcon } from '../../components/agent-icon';
 import { ApprovalCard } from '../../components/approval-card';
+import { PictureRow, usePictures } from '../../components/pictures';
 import { Markdown } from '../../components/markdown';
 import { Appear, Dots, Springy } from '../../components/motion';
 import { showError } from '../../lib/dialogs';
 import {
-  type AttachedSession, chatActivity, interruptSession, type Message,
+  type AttachedSession, chatActivity, interruptSession, leaveChat, type Message,
   sendMessage, setOpenChat, stopCurrent, stopMessage, typeInSession, unqueueInSession, useStore,
 } from '../../lib/store';
-import { column, useTheme } from '../../lib/theme';
+import { column, useIsWide, useTheme } from '../../lib/theme';
 
 // Approximate native header height, which the keyboard offset must include.
 const HEADER = Platform.select({ ios: 44, android: 56, default: 0 });
@@ -20,6 +21,7 @@ const HEADER = Platform.select({ ios: 44, android: 56, default: 0 });
 export default function ChatScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const isWide = useIsWide();
   const { id } = useLocalSearchParams<{ id: string }>();
   const chat = useStore(({ chats }) => chats[id]);
   const computer = useStore(({ computers }) => computers.find((candidate) => candidate.id === chat?.computerId));
@@ -27,6 +29,7 @@ export default function ChatScreen() {
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const [draft, setDraft] = useState('');
   const [typing, setTyping] = useState(false);
+  const pictures = usePictures(computer?.id);
   // Only messages that arrive while the chat is on screen move into place.
   const seen = useRef<Set<string>>(null);
   if (seen.current === null) seen.current = new Set(chat?.messages.map((message) => message.id));
@@ -40,7 +43,7 @@ export default function ChatScreen() {
   useFocusEffect(
     useCallback(() => {
       setOpenChat(id);
-      return () => setOpenChat(undefined);
+      return () => leaveChat(id);
     }, [id]),
   );
 
@@ -50,22 +53,33 @@ export default function ChatScreen() {
   const isFollowing = chat.session?.isFollowing === true;
   const live = isFollowing && chat.session?.canType ? chat.session : undefined;
   const working = live ? live.state !== 'open' : chatActivity(chat) !== 'idle';
-  const canSend = (!working || computer?.canQueue === true) && !typing && draft.trim() !== '';
+  const canSend = (!working || computer?.canQueue === true) && !typing && !pictures.isBusy && (draft.trim() !== '' || pictures.ready.length > 0);
   // The list is inverted, so the latest comes first.
   const messages = [...chat.messages, ...(isFollowing ? (chat.session?.queued ?? []) : []).flatMap(showQueued)].reverse();
 
   const send = () => {
     if (!canSend) return;
     const text = draft.trim();
+    const attached = pictures.ready;
     setDraft('');
-    if (!live) return sendMessage(chat.id, text);
+    pictures.clear();
+    if (!live) return sendMessage(chat.id, text, attached);
     setTyping(true);
-    typeInSession(chat.id, text)
+    typeInSession(chat.id, text, attached.length > 0 ? attached.map((picture) => picture.id) : undefined)
       .catch((error) => {
-        setDraft((draft) => (draft ? `${text}\n\n${draft}` : text)); // the user may be writing the next one
+        pictures.restore(attached);
+        setDraft((draft) => (draft && text ? `${text}\n\n${draft}` : draft || text)); // the user may be writing the next one
         showError('Not sent', error);
       })
       .finally(() => setTyping(false));
+  };
+  /** With a keyboard, Enter sends and Shift+Enter starts a new line. Phones keep Enter for new lines. */
+  const sendOnEnter = (event: { nativeEvent: object; preventDefault: () => void }) => {
+    const { key, shiftKey, isComposing, keyCode } = event.nativeEvent as KeyboardEvent;
+    // While composing, e.g. in Japanese, Enter accepts a suggestion. Safari only tells by the code 229.
+    if (key !== 'Enter' || shiftKey || isComposing || keyCode === 229) return;
+    event.preventDefault();
+    send();
   };
   const stop = () => {
     if (live) interruptSession(chat.id).catch((error) => showError('Could not stop the agent', error));
@@ -90,6 +104,18 @@ export default function ChatScreen() {
               )}
             </View>
           ),
+          headerRight: computer?.canScreenshot
+            ? () => (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Show the screen of ${computer.name}`}
+                  hitSlop={12}
+                  onPress={() => router.push({ pathname: '/screen/[id]', params: { id: computer.id } })}
+                >
+                  <Text style={[styles.headerLink, { color: theme.link }]}>Screen</Text>
+                </Pressable>
+              )
+            : undefined,
         }} />
       {messages.length === 0 ? (
         <View style={styles.screen}>
@@ -129,13 +155,26 @@ export default function ChatScreen() {
         </View>
       )}
       <View style={[styles.bottom, { paddingBottom: insets.bottom + 10 }]}>
+        <PictureRow pictures={pictures} />
         <View style={[styles.composer, { backgroundColor: theme.card, borderColor: theme.border }]}>
+          {computer?.canAttach && (
+            <Springy
+              accessibilityLabel="Attach pictures"
+              disabled={pictures.isFull}
+              hitSlop={4}
+              onPress={pictures.pick}
+              style={[styles.send, { backgroundColor: theme.raised, opacity: pictures.isFull ? 0.4 : 1 }]}
+            >
+              <Text style={[styles.attachIcon, { color: theme.text }]}>＋</Text>
+            </Springy>
+          )}
           <TextInput
             ref={input}
             multiline
             rows={Platform.OS === 'web' ? 1 : undefined}
             value={draft}
             onChangeText={setDraft}
+            onKeyPress={Platform.OS === 'web' && isWide ? sendOnEnter : undefined}
             placeholder={`Message ${chat.agentName}`}
             placeholderTextColor={theme.muted}
             accessibilityLabel="Message"
@@ -193,7 +232,14 @@ const Bubble = memo(function Bubble({ chatId, message, onCancel }: { chatId: str
   if (message.role === 'user') {
     return (
       <View style={[styles.question, { backgroundColor: theme.accent }]}>
-        <Text selectable style={[styles.questionText, { color: theme.onAccent }]}>{message.text}</Text>
+        {message.pictures && (
+          <View style={styles.pictures}>
+            {message.pictures.map((uri, index) => (
+              <Image key={index} accessibilityLabel="Attached picture" source={{ uri }} style={styles.picture} />
+            ))}
+          </View>
+        )}
+        {message.text !== '' && <Text selectable style={[styles.questionText, { color: theme.onAccent }]}>{message.text}</Text>}
       </View>
     );
   }
@@ -254,6 +300,8 @@ const styles = StyleSheet.create({
   messages: { ...column, padding: 16, gap: 20 },
   question: { alignSelf: 'flex-end', maxWidth: '85%', borderRadius: 20, borderBottomRightRadius: 6, paddingHorizontal: 14, paddingVertical: 10 },
   questionText: { fontSize: 16, lineHeight: 22 },
+  pictures: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginVertical: 4 },
+  picture: { width: 96, height: 96, borderRadius: 10 },
   answer: { gap: 10 },
   queued: { alignSelf: 'flex-end', maxWidth: '85%', flexDirection: 'row', gap: 12, marginTop: -12 },
   queuedText: { flexShrink: 1, fontSize: 13, lineHeight: 18 },
@@ -263,6 +311,7 @@ const styles = StyleSheet.create({
   header: { flexShrink: 1 },
   headerTitle: { fontSize: 17, fontWeight: '700', textAlign: Platform.select({ ios: 'center', default: 'left' }) },
   headerText: { fontSize: 13, textAlign: Platform.select({ ios: 'center', default: 'left' }) },
+  headerLink: { fontSize: 15, fontWeight: '600', paddingHorizontal: 8 },
   start: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12 },
   startTitle: { fontSize: 22, fontWeight: '700', textAlign: 'center' },
   loading: { padding: 24 },
@@ -273,5 +322,6 @@ const styles = StyleSheet.create({
   input: { flex: 1, minHeight: 36, maxHeight: 140, paddingHorizontal: 12, paddingTop: 7, paddingBottom: 7, fontSize: 16, lineHeight: 22, ...Platform.select({ web: { outlineStyle: 'none' as 'solid' } }) },
   send: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   stopIcon: { width: 12, height: 12, borderRadius: 3 },
+  attachIcon: { fontSize: 18, fontWeight: '600' },
   sendIcon: { fontSize: 20, fontWeight: '700' },
 });
