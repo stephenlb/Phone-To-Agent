@@ -8,7 +8,8 @@ import { homedir } from 'node:os';
 import { basename, join, sep } from 'node:path';
 import type { HistoryItem, SessionInfo, SessionState } from '@phone-to-agent/protocol';
 import { type AgentConfig, describeInput } from './index.ts';
-import { isLinked } from '../claude-link.ts';
+import { isLinked, sendToLinked, stopLinked } from '../claude-link.ts';
+import { codexDir, listLoaded, sendToCodex, stopCodex } from '../codex-link.ts';
 import { commandLine } from './process.ts';
 import { isWindows } from '../windows.ts';
 import { findPane, listPanes, type Pane } from './panes.ts';
@@ -32,15 +33,21 @@ export interface Session extends SessionFile {
   cwd: string;
   title: string;
   state: SessionState;
-  /** Whether it is a Claude session that takes messages itself. Works in any terminal. */
-  isLinked: boolean;
+  /** If it takes messages itself. Works in any terminal. */
+  link?: Link;
   /** Otherwise: where it is open in tmux, to type there. */
   pane?: Pane;
+}
+
+interface Link {
+  send(text: string): Promise<void>;
+  stop(): Promise<void>;
 }
 
 interface Running {
   state: SessionState;
   pid?: number;
+  link?: Link;
 }
 
 /** How to find and read the sessions of one kind of agent. */
@@ -159,7 +166,12 @@ const claude: Source = {
     try {
       const sessions: any[] = JSON.parse(await run(agent.command ?? 'claude', ['agents', '--json']));
       const states: Record<string, SessionState> = { busy: 'working', waiting: 'waiting' };
-      return new Map(sessions.map(({ sessionId, status, pid }) => [sessionId, { state: states[status] ?? 'open', pid }]));
+      return new Map(
+        sessions.map(({ sessionId: id, status, pid }) => {
+          const link = isLinked(id) ? { send: (text: string) => sendToLinked(id, text), stop: () => stopLinked(id) } : undefined;
+          return [id, { state: states[status] ?? 'open', pid, link }];
+        }),
+      );
     } catch {
       return new Map();
     }
@@ -189,8 +201,6 @@ const claude: Source = {
 
 // ------------------------------------------------------------------- codex
 
-const codexDir = () => process.env.CODEX_HOME ?? join(homedir(), '.codex');
-
 const codex: Source = {
   files: () => {
     const root = join(codexDir(), 'sessions');
@@ -199,16 +209,21 @@ const codex: Source = {
       .filter((name) => name.endsWith('.jsonl'))
       .flatMap((name) => toFile(join(root, name), basename(name, '.jsonl').slice(-36)));
   },
-  // Codex has no command for this, but keeps the files of open sessions open.
+  // The server of Codex knows its sessions. Without it, each Codex keeps the files of its open sessions open.
   running: async () => {
     const found = new Map<string, Running>();
     if (isWindows) return found; // it cannot tell which files are open
+    const [loaded, files] = await Promise.all([listLoaded(), run('lsof', ['-w', '-c', 'codex', '-Fpn'])]);
     let pid: number | undefined;
-    for (const line of (await run('lsof', ['-w', '-c', 'codex', '-Fpn'])).split('\n')) {
+    for (const line of files.split('\n')) {
       if (line.startsWith('p')) pid = Number(line.slice(1));
       if (!line.startsWith('n') || !line.endsWith('.jsonl')) continue;
       const id = basename(line, '.jsonl').slice(-36);
-      found.set(id, { state: isCodexWorking(id) ? 'working' : 'open', pid });
+      if (!loaded.has(id)) found.set(id, { state: isCodexWorking(id) ? 'working' : 'open', pid });
+    }
+    for (const [id, { state, takesMessages }] of loaded) {
+      const link = takesMessages ? { send: (text: string) => sendToCodex(id, text), stop: () => stopCodex(id) } : undefined;
+      found.set(id, { state, link });
     }
     return found;
   },
@@ -276,10 +291,9 @@ export async function listSessions(agents: AgentConfig[], own: ReadonlySet<strin
       return [...open, ...closed.slice(0, MAX_CLOSED)].flatMap((file) => {
         const { cwd, title } = source.describe(file);
         if (!cwd || !title) return []; // nothing was said yet
-        const { state, pid } = running.get(file.id) ?? { state: 'closed' };
+        const { state, pid, link }: Running = running.get(file.id) ?? { state: 'closed' };
         const agentId = bestAgent(candidates, cwd).id;
-        const isOpenLinked = type === 'claude' && state !== 'closed' && isLinked(file.id);
-        const canType = isOpenLinked || (pid !== undefined && findPane(pid, panes) !== undefined);
+        const canType = link !== undefined || (pid !== undefined && findPane(pid, panes) !== undefined);
         return [{ id: file.id, agentId, title: title.slice(0, 200), folder: shorten(cwd), state, canType, updatedAt: file.updatedAt }];
       });
     }),
@@ -294,9 +308,8 @@ export async function findSession(agent: AgentConfig, id: string): Promise<Sessi
   if (!source || !file) throw new Error('This session no longer exists on the computer.');
   const { cwd, title = '' } = source.describe(file);
   if (!cwd || !existsSync(cwd)) throw new Error('The folder of this session no longer exists on the computer.');
-  const { state, pid } = (await source.running(agent)).get(id) ?? { state: 'closed' };
-  const linked = agent.type === 'claude' && state !== 'closed' && isLinked(id);
-  return { ...file, cwd: realpathSync(cwd), title, state, isLinked: linked, pane: pid === undefined ? undefined : findPane(pid) };
+  const { state, pid, link }: Running = (await source.running(agent)).get(id) ?? { state: 'closed' };
+  return { ...file, cwd: realpathSync(cwd), title, state, link, pane: pid === undefined ? undefined : findPane(pid) };
 }
 
 /** The latest messages of a session. */

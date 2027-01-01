@@ -21,6 +21,9 @@ Install the agent and log in to it on the computer first.
 **Freebuff** has no scripting mode, so the bridge types into its terminal UI and reads the screen once it has been
 still for 8 seconds. This needs `tmux`, is slower, and some UI text can end up in replies.
 
+**Codex** sessions that are open on the computer get your messages through the background server of Codex, so they show
+up in the window there. Such a session keeps the settings of its window; the extra arguments above do not apply to it.
+
 ## Permissions
 
 **Claude** asks on your phone. The app shows the full command or edit, and nothing happens until you tap Allow. Without

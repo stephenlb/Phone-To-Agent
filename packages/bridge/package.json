@@ -8,14 +8,16 @@
   "files": ["dist"],
   "engines": { "node": ">=22.18" },
   "scripts": {
-    "prepare": "esbuild src/cli.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/cli.js --external:@blocks-network/sdk --external:qrcode-terminal --external:qrcode-terminal/* --log-level=warning && node -e \"fs.copyFileSync('../../skills/phone-to-agent/SKILL.md', 'dist/SKILL.md')\""
+    "prepare": "esbuild src/cli.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/cli.js --external:@blocks-network/sdk --external:qrcode-terminal --external:qrcode-terminal/* --external:ws --log-level=warning && node -e \"fs.copyFileSync('../../skills/phone-to-agent/SKILL.md', 'dist/SKILL.md')\""
   },
   "dependencies": {
     "@blocks-network/sdk": "1.0.23",
-    "qrcode-terminal": "^0.12.0"
+    "qrcode-terminal": "^0.12.0",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@phone-to-agent/protocol": "*",
+    "@types/ws": "^8.18.1",
     "esbuild": "^0.28.0"
   }
 }

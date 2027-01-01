@@ -56,14 +56,14 @@ The app shows the Claude and Codex sessions that are open on each computer, also
 | The session is | What you can do |
 |---|---|
 | Claude, in any terminal, also over SSH | Follow it live, write into it, and stop it. Both screens show everything |
-| Codex, in [tmux](https://github.com/tmux/tmux/wiki) | The same |
-| Codex, in another terminal | Follow it live. Your messages continue in a copy, and the terminal keeps the original |
+| Codex, in any terminal | The same |
+| Codex, an older version or with `--no-daemon`, outside [tmux](https://github.com/tmux/tmux/wiki) | Follow it live. Your messages continue in a copy, and the terminal keeps the original |
 | closed | Continue it where it stopped. Later, `claude --resume` or `codex resume` shows it on the computer |
 
 Claude takes the messages itself, through a small plugin that the installation puts in
 `~/.claude/skills/phone-to-agent-link`. Sessions that were open before the installation have to be restarted once, with
-`claude --continue`. It needs a recent version of Claude Code; with an older one, and for Codex, start the session in tmux:
-`tmux new codex`. Permission questions in a terminal have to be answered there; in chats that you start on the phone,
+`claude --continue`. It needs a recent version of Claude Code. Codex takes them through its own background server,
+which recent versions start by themselves. With older versions of either, start the session in tmux: `tmux new codex`. Permission questions in a terminal have to be answered there; in chats that you start on the phone,
 the app asks you, with **Allow** and **Deny**.
 
 ## Let any agent control it

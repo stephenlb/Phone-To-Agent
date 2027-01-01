@@ -20,7 +20,6 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { adapters, type AgentConfig } from './agents/index.ts';
 import { pressEscape, typeInto } from './agents/panes.ts';
 import { findSession, listSessions, readHistory } from './agents/sessions.ts';
-import { sendToLinked, stopLinked } from './claude-link.ts';
 import { OneTimeKeys } from './one-time-keys.ts';
 import type { Config, Conversation, Device, Store } from './store.ts';
 
@@ -138,16 +137,16 @@ export class BridgeServer {
         const session = await findSession(agent, request.sessionId);
         const { state, updatedAt } = session;
         const messages = updatedAt === request.known ? undefined : readHistory(agent, session);
-        return { ok: true, op: 'history', state, canType: session.isLinked || session.pane !== undefined, updatedAt, messages };
+        return { ok: true, op: 'history', state, canType: session.link !== undefined || session.pane !== undefined, updatedAt, messages };
       }
       case 'type':
         await this.typeIntoSession(findAgent(config, request.agentId), request.sessionId, request.text);
         return { ok: true, op: 'type' };
       case 'interrupt': {
-        const { isLinked, pane, state } = await findSession(findAgent(config, request.agentId), request.sessionId);
-        if (!isLinked && !pane) throw new Error('This session is no longer open in a terminal that can be reached.');
+        const { link, pane, state } = await findSession(findAgent(config, request.agentId), request.sessionId);
+        if (!link && !pane) throw new Error('This session is no longer open in a terminal that can be reached.');
         if (state !== 'working' && state !== 'waiting') return { ok: true, op: 'interrupt' };
-        if (isLinked) await stopLinked(request.sessionId);
+        if (link) await link.stop();
         else pressEscape(pane!);
         return { ok: true, op: 'interrupt' };
       }
@@ -172,11 +171,11 @@ export class BridgeServer {
 
   private async typeIntoSession(agent: AgentConfig, sessionId: string, text: string): Promise<void> {
     if (typeof text !== 'string' || !text.trim()) throw new Error('The message is empty.');
-    const { isLinked, pane, state, updatedAt } = await findSession(agent, sessionId);
-    if (!isLinked && !pane) throw new Error('This session is no longer open in a terminal that can be reached.');
+    const { link, pane, state, updatedAt } = await findSession(agent, sessionId);
+    if (!link && !pane) throw new Error('This session is no longer open in a terminal that can be reached.');
     // While it asks for permission, the text could count as the answer.
     if (state !== 'open') throw new Error('The agent is busy on the computer. Wait until it is done, or stop it.');
-    if (isLinked) return sendToLinked(sessionId, text);
+    if (link) return link.send(text);
     await typeInto(pane!, text);
     for (let i = 0; i < 20; i++) {
       await sleep(250);

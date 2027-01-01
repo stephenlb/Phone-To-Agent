@@ -1,6 +1,7 @@
 /** Adapters that turn each agent CLI into the same small interface. */
 import { randomUUID } from 'node:crypto';
 import type { BridgeEvent } from '@phone-to-agent/protocol';
+import { listLoaded, runInCodex } from '../codex-link.ts';
 import { describeApproval } from './approval.ts';
 import { type AgentInput, jsonLines, runProcess } from './process.ts';
 import { runTerminalAgent } from './terminal.ts';
@@ -183,7 +184,39 @@ const claude: Adapter = (agent, turn) => {
   });
 };
 
-const codex: Adapter = (agent, turn) => {
+/** Runs the turn in a session that is open on the computer, so that it shows up there too. */
+async function codexWindow(session: string, turn: Turn): Promise<string> {
+  const reply = new Reply(turn);
+  turn.onSession(session);
+  let isStreamed = false;
+  await runInCodex(session, turn.text, turn.signal, (method, { item, delta, turn: ended }) => {
+    if (method === 'item/agentMessage/delta') {
+      if (!isStreamed) reply.breakParagraph();
+      isStreamed = true;
+      reply.append(delta);
+    } else if (method === 'item/completed' && item.type === 'agentMessage') {
+      if (!isStreamed) reply.paragraph(item.text);
+      isStreamed = false;
+    } else if (method === 'item/started' && item.type === 'commandExecution') reply.tool('shell', item.command);
+    else if (method === 'item/started' && item.type === 'mcpToolCall') reply.tool(`${item.server}.${item.tool}`);
+    else if (method === 'item/completed' && item.type === 'webSearch') reply.tool('web search', item.query);
+    else if (method === 'item/completed' && item.type === 'fileChange') {
+      reply.tool('edit', item.changes?.map((change: any) => change.path).join(', '));
+    } else if (method.endsWith('/requestApproval')) reply.tool('Asks for permission on the computer');
+    else if (method === 'turn/completed' && ended.status === 'failed') reply.error = ended.error?.message ?? 'Codex failed.';
+    else if (method === 'turn/completed' && ended.status === 'interrupted') reply.error = 'Stopped on the computer.';
+  });
+  if (reply.error) throw new Error(reply.error);
+  if (!reply.text) throw new Error('Codex finished without a reply.');
+  return reply.text;
+}
+
+const codex: Adapter = async (agent, turn) => {
+  const open = turn.session ? (await listLoaded()).get(turn.session) : undefined;
+  if (open?.takesMessages) {
+    if (open.state !== 'open') throw new Error('The agent is busy on the computer. Wait until it is done, or stop it there.');
+    return codexWindow(turn.session!, turn);
+  }
   const reply = new Reply(turn);
   const args = ['exec', '--json', '--skip-git-repo-check', ...(agent.args ?? [])];
   if (turn.session) args.push(turn.fork ? 'fork' : 'resume', turn.session);
