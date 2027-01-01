@@ -1,12 +1,12 @@
 <div align="center">
 
-<a href="#get-started"><img src="docs/images/hero.svg" alt="Phone to Agent: the same coding agent session in a terminal and on a phone" width="100%"></a>
+<a href="#get-started"><img src="docs/images/hero.svg" alt="Phone to Agent: the same coding agent session in a terminal and on a phone. Works on Mac, Linux, and Windows, with iPhone and Android" width="100%"></a>
 
 # Phone to Agent
 
 **Reach the coding agents on your home computers and servers from your phone.**
 
-**Works on Mac (Apple silicon and Intel), Linux, and Windows**
+**Works on Mac (Apple silicon and Intel), Linux, and Windows, with iPhone and Android phones**
 
 [![macOS: supported](https://img.shields.io/badge/macOS-supported-brightgreen?logo=apple)](#1-install-it-on-your-computer)
 [![Linux installation](https://github.com/stephenlb/Phone-To-Agent/actions/workflows/linux.yml/badge.svg)](https://github.com/stephenlb/Phone-To-Agent/actions/workflows/linux.yml)
