@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 260" role="img" aria-labelledby="t">
+  <title id="t">Your phone talks to Blocks.ai, which sees only ciphertext and passes it to the service on your computer, which talks to your agents.</title>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #efeef3; text-anchor: middle }
+    .h { font-size: 21px; font-weight: 700 } .s { font-size: 16px; fill: #a3a0ae }
+    .card { fill: #14131a; stroke: #35323f } .i { fill: none; stroke: #a587f7; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round }
+    .flow { fill: none; stroke: #7448e0; stroke-width: 3; stroke-linecap: round; stroke-dasharray: 2 10; animation: flow 1s linear infinite }
+    @keyframes flow { to { stroke-dashoffset: -12 } }
+    @media (prefers-reduced-motion: reduce) { .flow { animation: none } }
+  </style>
+  <rect x=".5" y=".5" width="1279" height="259" rx="24" fill="#0d0c11" stroke="#25232c"/>
+  <g class="card"><rect x="40" y="44" width="246" height="172" rx="18"/><rect x="358" y="44" width="246" height="172" rx="18"/><rect x="676" y="44" width="246" height="172" rx="18"/><rect x="994" y="44" width="246" height="172" rx="18"/></g>
+  <path class="flow" d="M298 130h48M616 130h48M934 130h48"/>
+  <g class="i">
+    <rect x="150" y="66" width="26" height="44" rx="7"/><path d="M160 102h6"/>
+    <rect x="463" y="84" width="36" height="27" rx="6" stroke="#ffbf6e"/><path d="M470 84v-7a11 11 0 0 1 22 0v7" stroke="#ffbf6e"/>
+    <rect x="775" y="69" width="48" height="31" rx="5"/><path d="M767 110h64"/>
+    <path d="M1096 76l14 13-14 13M1118 104h20" stroke="#4ade80"/>
+  </g>
+  <text x="163" y="150" class="h">Your phone</text><text x="163" y="178" class="s">app or web page</text>
+  <text x="481" y="150" class="h">Blocks.ai</text><text x="481" y="178" class="s">sees only ciphertext</text>
+  <text x="799" y="150" class="h">Your computer</text><text x="799" y="178" class="s">background service</text>
+  <text x="1117" y="150" class="h">Your agents</text><text x="1117" y="178" class="s">Claude, Codex, and more</text>
+</svg>

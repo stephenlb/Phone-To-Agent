@@ -1,38 +1,64 @@
+<div align="center">
+
+<a href="#get-started"><img src="docs/images/hero.svg" alt="Phone to Agent: the same coding agent session in a terminal and on a phone" width="100%"></a>
+
 # Phone to Agent
 
-Reach the coding agents on your home computers and servers from your phone.
-Messages are end-to-end encrypted. No open ports, VPN, or server of your own.
+**Reach the coding agents on your home computers and servers from your phone.**
 
-```
- phone: app or web page  ──►  Blocks.ai (sees only ciphertext)  ──►  service on your computer  ──►  your agents
-```
+[![Linux installation](https://github.com/stephenlb/Phone-To-Agent/actions/workflows/linux.yml/badge.svg)](https://github.com/stephenlb/Phone-To-Agent/actions/workflows/linux.yml)
+[![Windows installation](https://github.com/stephenlb/Phone-To-Agent/actions/workflows/windows.yml/badge.svg)](https://github.com/stephenlb/Phone-To-Agent/actions/workflows/windows.yml)
 
-Works with Claude, Codex, OpenCode, Pi, Oh My Pi (OMP), Freebuff, and [your own agent](docs/AGENTS.md#custom-agents).
+[**Get started**](#get-started) · [Servers](#servers-and-more-computers) · [Commands](#commands) · [Agents](docs/AGENTS.md) · [Security](docs/PROTOCOL.md)
+
+</div>
+
+## Why you will like it
+
+| | |
+|---|---|
+| 💬 **Pick up where you are** | Follow open Claude and Codex sessions live, write into them, and stop them |
+| ✅ **Stay in control** | In chats that you start on the phone, answer permission questions with **Allow** or **Deny** |
+| 📥 **Keep typing** | Send several messages at once. They queue on the computer, even if you close the app |
+| 🖥️ **Every computer in one app** | Mac, Linux, and Windows. Add a server over SSH with one sentence to your agent |
+| 🔒 **Private** | Messages are end-to-end encrypted. No open ports, VPN, or server of your own |
+
+Works with **Claude**, **Codex**, **OpenCode**, **Pi**, **Oh My Pi (OMP)**, **Freebuff**, and
+[your own agent](docs/AGENTS.md#custom-agents).
+
+<img src="docs/images/how-it-works.svg" alt="Your phone, to Blocks.ai, which sees only ciphertext, to the service on your computer, to your agents" width="100%">
 
 ## Get started
 
-**1. On your computer, run this in a terminal, or paste it into your coding agent:**
+### 1. Install it on your computer
 
-Mac and Linux:
+Run this in a terminal, or paste it into your coding agent.
+
+**Mac and Linux**
 
 ```bash
 curl -fsSL https://stephenlb.github.io/Phone-To-Agent/install.sh | sh
 ```
 
-Windows 10 and 11, in PowerShell:
+**Windows 10 and 11**, in PowerShell
 
 ```powershell
 irm https://stephenlb.github.io/Phone-To-Agent/install.ps1 | iex
 ```
 
-**2. Sign in to Blocks.ai (free)** in the browser window that opens. A QR code then appears there.
+### 2. Sign in to Blocks.ai
 
-**3. Scan the QR code** with your phone's camera, and tap **Pair**. There is no app to install.
+An account is free. Use the browser window that opens. A QR code then appears there.
+
+### 3. Scan the QR code
+
+Use your phone's camera, and tap **Pair**. There is no app to install.
 
 That is all. It runs in the background, and starts when you log in.
 
-Later, just ask your agent: "stop Phone to Agent", "pair another phone", "add my website project to Phone to Agent", or
-"uninstall Phone to Agent".
+> [!TIP]
+> Later, just ask your agent: "stop Phone to Agent", "pair another phone", "add my website project to Phone to Agent", or
+> "uninstall Phone to Agent".
 
 ## Servers, and more computers
 
@@ -98,6 +124,8 @@ Your agent runs these for you. The command is `~/.phone-to-agent/bin/phone-to-ag
 New chats start in your home folder. Add an agent for each project you want to start chats in:
 `add claude --id website --cwd ~/code/website`. See [agents and permissions](docs/AGENTS.md).
 
+### Good to know
+
 - macOS starts the service when you log in, not before. Linux with systemd starts it at boot.
 - On a Mac, it also prevents sleep while plugged in. On Windows and Linux, turn off sleep in the settings to stay reachable.
 - **On Windows**, it starts when you log in, and needs no administrator rights. Codex sessions in a terminal cannot be
@@ -112,7 +140,10 @@ New chats start in your home folder. Add an agent for each project you want to s
 - **iPhone:** in Safari, tap Share, then **Add to Home Screen**. The new icon starts empty, because iOS keeps it apart from
   Safari. So ask your agent to "pair another phone", and scan that code from the new icon.
 
-## Repository
+## Development
+
+<details>
+<summary><b>Repository layout, scripts, and forks</b></summary>
 
 | Folder | |
 |---|---|
@@ -133,5 +164,7 @@ BLOCKS_API_KEY=... P2A_LIVE_AGENT=<registered agent name> npm run test:live   # 
 
 `.github/workflows/pages.yml` publishes the web page and the installer. A fork also has to change `WEB_APP` in
 `packages/protocol/src/index.ts`, `baseUrl` in `apps/mobile/app.json`, and the address in `INSTALL.md`.
+
+</details>
 
 More: [agents and permissions](docs/AGENTS.md) · [protocol and security](docs/PROTOCOL.md)

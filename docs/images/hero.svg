@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" role="img" aria-labelledby="t d">
+  <title id="t">Phone to Agent</title>
+  <desc id="d">Illustration: a coding agent session in a terminal, and the same session on a phone.</desc>
+  <defs>
+    <radialGradient id="glow"><stop offset="0" stop-color="#7448e0" stop-opacity=".6"/><stop offset="1" stop-color="#7448e0" stop-opacity="0"/></radialGradient>
+    <radialGradient id="warm"><stop offset="0" stop-color="#ffbf6e" stop-opacity=".2"/><stop offset="1" stop-color="#ffbf6e" stop-opacity="0"/></radialGradient>
+    <pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.2" fill="#efeef3" opacity=".08"/></pattern>
+    <filter id="shadow" x="-30%" y="-20%" width="160%" height="150%"><feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#000" flood-opacity=".55"/></filter>
+    <clipPath id="frame"><rect width="1280" height="640" rx="28"/></clipPath>
+  </defs>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #efeef3 }
+    .mono text, text.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px }
+    .muted, .mono .muted { fill: #a3a0ae } .link, .mono .link { fill: #a587f7 } .ok, .mono .ok { fill: #4ade80 } .warm, .mono .warm { fill: #ffbf6e }
+    .b { font-weight: 600 }
+    .wave { animation: wave 2.4s ease-in-out infinite } .caret { animation: blink 1.2s steps(2, jump-none) infinite }
+    @keyframes wave { 50% { opacity: .35 } } @keyframes blink { to { opacity: 0 } }
+    @media (prefers-reduced-motion: reduce) { .wave, .caret { animation: none } }
+  </style>
+  <g clip-path="url(#frame)">
+    <rect width="1280" height="640" fill="#0d0c11"/>
+    <rect width="1280" height="640" fill="url(#dots)"/>
+    <circle cx="960" cy="300" r="520" fill="url(#glow)"/>
+    <circle cx="80" cy="660" r="380" fill="url(#warm)"/>
+  </g>
+  <rect x=".5" y=".5" width="1279" height="639" rx="27.5" fill="none" stroke="#25232c"/>
+
+  <!-- The app icon -->
+  <g transform="translate(72 112) scale(.0859)">
+    <rect width="1024" height="1024" rx="232" fill="#7448e0"/>
+    <rect x="306" y="157" width="412" height="710" rx="119" fill="#fff"/>
+    <rect x="450" y="210" width="124" height="37" rx="18.500" fill="#7448e0"/>
+    <rect x="395" y="391" width="73" height="146" rx="36.500" fill="#121117"/>
+    <rect x="556" y="391" width="73" height="146" rx="36.500" fill="#121117"/>
+    <g fill="none" stroke-linecap="round">
+      <path d="M431 625q81 78 162 0" stroke="#121117" stroke-width="46"/>
+      <path class="wave" d="M224 416q-46 96 0 192M800 416q46 96 0 192" stroke="#ffbf6e" stroke-width="54"/>
+    </g>
+  </g>
+  <text x="69" y="286" font-size="66" font-weight="800" letter-spacing="-2">Phone to Agent</text>
+  <text x="72" y="342" font-size="27" class="muted">Your coding agents keep working.</text>
+  <text x="72" y="380" font-size="27" class="muted">Now they fit in your pocket.</text>
+  <g font-size="18">
+    <circle cx="80" cy="440" r="5" fill="#4ade80"/><text x="98" y="446">End-to-end encrypted</text>
+    <circle cx="80" cy="474" r="5" fill="#a587f7"/><text x="98" y="480">No open ports, VPN, or server of your own</text>
+    <circle cx="80" cy="508" r="5" fill="#ffbf6e"/><text x="98" y="514">Nothing to install on the phone</text>
+  </g>
+
+  <!-- Terminal -->
+  <g filter="url(#shadow)">
+    <rect x="590" y="124" width="540" height="392" rx="16" fill="#14131a" stroke="#35323f"/>
+  </g>
+  <path d="M590 164h540" stroke="#25232c"/>
+  <circle cx="614" cy="144" r="6" fill="#f06a5c"/><circle cx="634" cy="144" r="6" fill="#ffbf6e"/><circle cx="654" cy="144" r="6" fill="#4ade80"/>
+  <text x="682" y="149" font-size="13" class="muted">Your computer</text>
+  <g class="mono">
+    <text x="614" y="200"><tspan class="ok">~/code/website $</tspan> claude</text>
+    <text x="614" y="240"><tspan class="link">&gt;</tspan> Fix the login bug, run tests</text>
+    <text x="614" y="278" class="muted"><tspan class="link b">Read</tspan>  src/auth.ts</text>
+    <text x="614" y="302" class="muted"><tspan class="link b">Edit</tspan>  src/auth.ts</text>
+    <text x="614" y="326" class="muted"><tspan class="link b">Bash</tspan>  npm test</text>
+    <text x="614" y="364">Fixed. Sessions expired too</text>
+    <text x="614" y="386">early. <tspan class="ok">All tests pass.</tspan></text>
+    <text x="614" y="426"><tspan class="link">&gt;</tspan> Now update the changelog</text>
+    <text x="614" y="464" class="muted"><tspan class="link b">Edit</tspan>  CHANGELOG.md</text>
+    <rect class="caret" x="614" y="480" width="9" height="17" fill="#a587f7"/>
+  </g>
+
+  <!-- Phone -->
+  <g filter="url(#shadow)">
+    <rect x="928" y="52" width="280" height="536" rx="46" fill="#25232c" stroke="#4a4657"/>
+    <rect x="937" y="61" width="262" height="518" rx="38" fill="#0d0c11"/>
+  </g>
+  <rect x="1034" y="73" width="68" height="18" rx="9" fill="#25232c"/>
+  <text x="1068" y="122" font-size="15" font-weight="700" text-anchor="middle">Fix the login bug</text>
+  <circle cx="1018" cy="138" r="3.500" fill="#4ade80"/><text x="1028" y="142" font-size="12" class="muted">Claude · website</text>
+  <path d="M937 158h262" stroke="#25232c"/>
+  <path d="M990 174h178a18 18 0 0 1 18 18v20a6 6 0 0 1-6 6h-190a18 18 0 0 1-18-18v-8a18 18 0 0 1 18-18z" fill="#7448e0"/>
+  <text x="1079" y="201" font-size="14" text-anchor="middle">Fix the login bug, run tests</text>
+  <path d="M953 238v60" stroke="#35323f" stroke-width="2"/>
+  <g font-size="12.500">
+    <text x="964" y="250" class="muted"><tspan class="b">Read</tspan>  src/auth.ts</text>
+    <text x="964" y="272" class="muted"><tspan class="b">Edit</tspan>  src/auth.ts</text>
+    <text x="964" y="294" class="muted"><tspan class="b">Bash</tspan>  npm test</text>
+  </g>
+  <text x="952" y="328" font-size="14">Fixed. Sessions expired too</text>
+  <text x="952" y="348" font-size="14">early. All tests pass.</text>
+  <path d="M996 368h172a18 18 0 0 1 18 18v20a6 6 0 0 1-6 6h-184a18 18 0 0 1-18-18v-8a18 18 0 0 1 18-18z" fill="#7448e0"/>
+  <text x="1082" y="395" font-size="14" text-anchor="middle">Now update the changelog</text>
+  <path d="M953 430v20" stroke="#35323f" stroke-width="2"/>
+  <text x="964" y="445" font-size="12.500" class="muted"><tspan class="b">Edit</tspan>  CHANGELOG.md</text>
+  <g fill="#a3a0ae" class="wave"><circle cx="957" cy="472" r="3.500"/><circle cx="969" cy="472" r="3.500"/><circle cx="981" cy="472" r="3.500"/></g>
+  <rect x="949" y="508" width="238" height="44" rx="22" fill="#14131a" stroke="#35323f"/>
+  <text x="967" y="535" font-size="14" class="muted">Message</text>
+  <circle cx="1165" cy="530" r="16" fill="#7448e0"/>
+  <path d="M1165 537v-14m-6 6l6-6 6 6" fill="none" stroke="#fff" stroke-width="2.400" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="1022" y="564" width="92" height="4" rx="2" fill="#a3a0ae" opacity=".6"/>
+</svg>
