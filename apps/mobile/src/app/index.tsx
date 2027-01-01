@@ -10,7 +10,7 @@ import { Row } from '../components/row';
 import { SessionRow } from '../components/session-row';
 import { confirm, showError } from '../lib/dialogs';
 import { useAddToHomeScreen } from '../lib/home-screen';
-import { type ChatSummary, createChat, deleteChat, dismissNotice, recentChats, refreshComputer, removeComputer, useStore, watchSessions } from '../lib/store';
+import { type ChatSummary, checkSessions, createChat, deleteChat, dismissNotice, recentChats, refreshComputer, removeComputer, useStore } from '../lib/store';
 import { timeAgo, useNow } from '../lib/time';
 import { column, useTheme } from '../lib/theme';
 
@@ -29,7 +29,7 @@ export default function Home() {
   const openSessions = useStore((state) => state.openSessions);
   const recent = useStore(recentChats);
   const now = useNow();
-  useFocusEffect(useCallback(() => watchSessions(), []));
+  useFocusEffect(useCallback(() => checkSessions(), []));
   const addToHomeScreen = useAddToHomeScreen();
   const [refreshing, setRefreshing] = useState(false);
 

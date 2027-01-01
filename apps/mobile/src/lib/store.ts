@@ -29,6 +29,7 @@ import {
 import * as Device from 'expo-device';
 import { useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
+import { noticeApprovals, noticeSession } from './attention';
 import { showError } from './dialogs';
 import { deleteSecret, getSecret, setSecret } from './secrets';
 
@@ -156,10 +157,14 @@ export function initStore(): Promise<void> {
       for (const { id } of state.computers) refreshComputer(id).catch(() => {});
     };
     resume();
+    setInterval(checkSessions, WATCH_MS);
     AppState.addEventListener('change', (status) => {
       // Live connections do not survive the background.
       if (status === 'background') for (const { detach } of live.values()) detach.abort();
-      if (status === 'active') resume();
+      if (status === 'active') {
+        resume();
+        checkSessions();
+      }
     });
   })();
   return loading;
@@ -336,23 +341,21 @@ export function openSession(computerId: string, agent: AgentInfo, { id, title, s
 
 const WATCH_MS = 15_000;
 
-/** Keeps the lists of open sessions current. Returns a function that ends this. */
-export function watchSessions(): () => void {
-  const check = () => {
-    if (AppState.currentState === 'background') return;
-    for (const { id } of state.computers) {
-      if (state.online[id] === false) continue;
-      listSessions(id)
-        .then((sessions) => {
-          const open = sessions.filter((session) => session.state !== 'closed');
-          setState({ openSessions: { ...state.openSessions, [id]: open } });
-        })
-        .catch(() => {}); // the computer is shown as offline
-    }
-  };
-  check();
-  const timer = setInterval(check, WATCH_MS);
-  return () => clearInterval(timer);
+/** Updates the lists of open sessions. This also runs regularly on every screen, to notice terminals that need the user. */
+export function checkSessions(): void {
+  if (AppState.currentState === 'background') return;
+  for (const { id } of state.computers) {
+    if (state.online[id] === false) continue;
+    listSessions(id)
+      .then((sessions) => {
+        const open = sessions.filter((session) => session.state !== 'closed');
+        setState({ openSessions: { ...state.openSessions, [id]: open } });
+        // The chat on screen looks at its session more often, so this could be older.
+        const shown = openChatId ? state.chats[openChatId]?.session : undefined;
+        for (const session of open) if (!shown?.isFollowing || session.id !== shown.id) noticeSession(id, session.id, session.state);
+      })
+      .catch(() => {}); // the computer is shown as offline
+  }
 }
 
 /** Sends a message to the terminal in which the session of a chat is open. It waits there while the agent works. */
@@ -403,6 +406,9 @@ async function followSession(chatId: string): Promise<void> {
       const { chat } = shown;
       const history = await (await connectionTo(chat.computerId)).history(chat.agentId, shown.session.id, known);
       known = history.updatedAt;
+      // Between two messages in the queue, the agent is done for a moment only.
+      const goesOn = history.state === 'open' && history.queued?.some(({ error }) => !error);
+      noticeSession(chat.computerId, shown.session.id, goesOn ? 'working' : history.state);
       session = { state: history.state, canType: history.canType, queued: history.queued, error: undefined };
       const messages = history.messages?.map((item, index): Message => {
         const message: Message = { ...item, id: `history-${index}`, status: 'done' };
@@ -564,6 +570,7 @@ export function sendMessage(chatId: string, text: string): void {
 }
 
 function showEvent(chatId: string, messageId: string, event: BridgeEvent): void {
+  if (event.type === 'approval') noticeApprovals([event.approval]);
   updateMessage(chatId, messageId, (message) => {
     if (message.status !== 'working') return {};
     if (event.type === 'delta') return { text: message.text + event.text };
@@ -671,6 +678,7 @@ async function poll(computerId: string): Promise<void> {
         } else {
           const { text, tools, isQueued } = progress;
           const approvals = progress.approvals.filter((approval) => !answered.has(approval.id));
+          noticeApprovals(approvals);
           updateMessage(chatId, id, (message) =>
             message.status === 'working' ? { approvals, isQueued, text: text ?? message.text, tools: tools ?? message.tools } : {},
           );

@@ -6,6 +6,9 @@
 
 **Reach the coding agents on your home computers and servers from your phone.**
 
+**Works on Mac (Apple silicon and Intel), Linux, and Windows**
+
+[![macOS: supported](https://img.shields.io/badge/macOS-supported-brightgreen?logo=apple)](#1-install-it-on-your-computer)
 [![Linux installation](https://github.com/stephenlb/Phone-To-Agent/actions/workflows/linux.yml/badge.svg)](https://github.com/stephenlb/Phone-To-Agent/actions/workflows/linux.yml)
 [![Windows installation](https://github.com/stephenlb/Phone-To-Agent/actions/workflows/windows.yml/badge.svg)](https://github.com/stephenlb/Phone-To-Agent/actions/workflows/windows.yml)
 
@@ -34,7 +37,7 @@ Works with **Claude**, **Codex**, **OpenCode**, **Pi**, **Oh My Pi (OMP)**, **Fr
 
 Run this in a terminal, or paste it into your coding agent.
 
-**Mac and Linux**
+**Mac** (Apple silicon or Intel) **and Linux**, in Terminal
 
 ```bash
 curl -fsSL https://stephenlb.github.io/Phone-To-Agent/install.sh | sh
@@ -92,6 +95,13 @@ Claude takes the messages itself, through a small plugin that the installation p
 which recent versions start by themselves. With older versions of either, start the session in tmux: `tmux new codex`. Permission questions in a terminal have to be answered there; in chats that you start on the phone,
 the app asks you, with **Allow** and **Deny**.
 
+## When an agent needs you
+
+While the app is on screen, the phone vibrates and chimes when a terminal asks something or its agent is done, and when a
+chat asks for your permission. In a browser, tap the page once first, because browsers allow no sound before that.
+iPhones cannot vibrate from a web page, so there you only hear the chime. With the app in the background or the phone
+locked, there is no alert; you get it when you come back.
+
 ## Several messages at once
 
 You do not have to wait for a reply. Messages that you send while the agent works are queued on the computer, and run one
@@ -126,8 +136,9 @@ New chats start in your home folder. Add an agent for each project you want to s
 
 ### Good to know
 
-- macOS starts the service when you log in, not before. Linux with systemd starts it at boot.
-- On a Mac, it also prevents sleep while plugged in. On Windows and Linux, turn off sleep in the settings to stay reachable.
+- **On a Mac**, it starts when you log in, not before, and keeps the Mac awake while it is plugged in.
+- **On Linux** with systemd, it starts at boot.
+- On Windows and Linux, turn off sleep in the settings to stay reachable.
 - **On Windows**, it starts when you log in, and needs no administrator rights. Codex sessions in a terminal cannot be
   typed into, because there is no tmux, and Freebuff does not work. For Codex, it cannot see which sessions are open: close a session
   there before you continue it on the phone.

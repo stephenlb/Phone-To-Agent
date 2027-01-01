@@ -19,6 +19,7 @@
     "android": {
       "package": "com.stephenlb.phonetoagent",
       "allowBackup": false,
+      "permissions": ["android.permission.VIBRATE"],
       "adaptiveIcon": {
         "backgroundColor": "#7448e0",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -39,6 +40,14 @@
           "cameraPermission": "Allow $(PRODUCT_NAME) to scan the pairing code on your computer.",
           "microphonePermission": false,
           "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": false,
+          "recordAudioAndroid": false,
+          "enableBackgroundPlayback": false
         }
       ]
     ],
