@@ -1,6 +1,6 @@
 import type { QueuedMessage } from '@phone-to-agent/protocol';
 import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { type ComponentRef, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type ComponentRef, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AgentIcon } from '../../components/agent-icon';
@@ -21,14 +21,15 @@ export default function ChatScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { chats, computers, online } = useStore();
+  const chat = useStore(({ chats }) => chats[id]);
+  const computer = useStore(({ computers }) => computers.find((candidate) => candidate.id === chat?.computerId));
+  const isOffline = useStore(({ online }) => computer !== undefined && online[computer.id] === false);
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const [draft, setDraft] = useState('');
   const [typing, setTyping] = useState(false);
-  const chat = chats[id];
   // Only messages that arrive while the chat is on screen move into place.
-  const seen = useRef<Set<string>>(undefined);
-  seen.current ??= new Set(chat?.messages.map((message) => message.id));
+  const seen = useRef<Set<string>>(null);
+  if (seen.current === null) seen.current = new Set(chat?.messages.map((message) => message.id));
   useEffect(() => chat?.messages.forEach((message) => seen.current!.add(message.id)), [chat?.messages]);
   // Phones do this themselves. In a browser the field does not grow with its text.
   useLayoutEffect(() => {
@@ -45,12 +46,13 @@ export default function ChatScreen() {
 
   if (!chat) return <Text style={[styles.hint, { color: theme.muted }]}>This chat no longer exists.</Text>;
 
-  const computer = computers.find((candidate) => candidate.id === chat.computerId);
   const type = computer?.agents.find((agent) => agent.id === chat.agentId)?.type;
-  const live = chat.session?.isFollowing && chat.session.canType ? chat.session : undefined;
+  const isFollowing = chat.session?.isFollowing === true;
+  const live = isFollowing && chat.session?.canType ? chat.session : undefined;
   const working = live ? live.state !== 'open' : chatActivity(chat) !== 'idle';
   const canSend = (!working || computer?.canQueue === true) && !typing && draft.trim() !== '';
-  const messages = [...chat.messages, ...(chat.session?.isFollowing ? (chat.session.queued ?? []) : []).flatMap(showQueued)];
+  // The list is inverted, so the latest comes first.
+  const messages = [...chat.messages, ...(isFollowing ? (chat.session?.queued ?? []) : []).flatMap(showQueued)].reverse();
 
   const send = () => {
     if (!canSend) return;
@@ -70,8 +72,8 @@ export default function ChatScreen() {
     else stopCurrent(chat.id);
   };
   const cancel = (messageId: string) => {
-    if (!chat.session?.isFollowing) return stopMessage(chat.id, messageId);
-    unqueueInSession(chat.id, messageId).catch((error) => showError('Could not remove the message', error));
+    if (!isFollowing) return stopMessage(id, messageId);
+    unqueueInSession(id, messageId).catch((error) => showError('Could not remove the message', error));
   };
 
   return (
@@ -83,7 +85,7 @@ export default function ChatScreen() {
               <Text numberOfLines={1} style={[styles.headerTitle, { color: theme.text }]}>{chat.agentName}</Text>
               {computer && (
                 <Text numberOfLines={1} style={[styles.headerText, { color: theme.muted }]}>
-                  {computer.name}{online[computer.id] === false ? ' · Offline' : ''}
+                  {computer.name}{isOffline ? ' · Offline' : ''}
                 </Text>
               )}
             </View>
@@ -106,11 +108,11 @@ export default function ChatScreen() {
       ) : (
         <FlatList
           inverted
-          data={messages.reverse()}
+          data={messages}
           keyExtractor={(message) => message.id}
           renderItem={({ item }) => (
             <Appear animate={!seen.current!.has(item.id)}>
-              <Bubble chatId={chat.id} message={item} onCancel={() => cancel(item.id)} />
+              <Bubble chatId={id} message={item} onCancel={cancel} />
             </Appear>
           )}
           contentContainerStyle={styles.messages}
@@ -186,7 +188,7 @@ function showQueued({ id, text, error }: QueuedMessage): Message[] {
   ];
 }
 
-function Bubble({ chatId, message, onCancel }: { chatId: string; message: Message; onCancel: () => void }) {
+const Bubble = memo(function Bubble({ chatId, message, onCancel }: { chatId: string; message: Message; onCancel: (messageId: string) => void }) {
   const theme = useTheme();
   if (message.role === 'user') {
     return (
@@ -201,7 +203,7 @@ function Bubble({ chatId, message, onCancel }: { chatId: string; message: Messag
         <Text accessibilityRole={message.error ? 'alert' : undefined} style={[styles.queuedText, { color: message.error ? theme.danger : theme.muted }]}>
           {message.error ? `Not delivered. ${message.error}` : 'Queued'}
         </Text>
-        <Pressable accessibilityRole="button" accessibilityLabel={message.error ? 'Remove message' : 'Cancel queued message'} hitSlop={12} onPress={onCancel}>
+        <Pressable accessibilityRole="button" accessibilityLabel={message.error ? 'Remove message' : 'Cancel queued message'} hitSlop={12} onPress={() => onCancel(message.id)}>
           <Text style={[styles.queuedText, styles.stepName, { color: theme.link }]}>{message.error ? 'Remove' : 'Cancel'}</Text>
         </Pressable>
       </View>
@@ -218,7 +220,7 @@ function Bubble({ chatId, message, onCancel }: { chatId: string; message: Messag
       {message.error && <Text accessibilityRole="alert" selectable style={{ color: theme.danger }}>{message.error}</Text>}
     </View>
   );
-}
+});
 
 const SHOWN_STEPS = 3;
 

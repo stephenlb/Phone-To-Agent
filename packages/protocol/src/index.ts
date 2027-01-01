@@ -20,6 +20,9 @@ const decoder = new TextDecoder();
 // ---------------------------------------------------------------- encoding
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+/** Value by character code. Searching the alphabet for each character is slow on phones. */
+const B64_VALUES = new Uint8Array(128).fill(255);
+for (let i = 0; i < B64.length; i++) B64_VALUES[B64.charCodeAt(i)] = i;
 
 export function toBase64Url(bytes: Uint8Array): string {
   let out = '';
@@ -38,9 +41,9 @@ export function fromBase64Url(text: string): Uint8Array {
   let buffer = 0;
   let bits = 0;
   let pos = 0;
-  for (const char of text) {
-    const value = B64.indexOf(char);
-    if (value < 0) throw new Error('invalid base64url');
+  for (let i = 0; i < text.length; i++) {
+    const value = B64_VALUES[text.charCodeAt(i)] ?? 255;
+    if (value === 255) throw new Error('invalid base64url');
     buffer = ((buffer << 6) | value) & 0xffffff;
     bits += 6;
     if (bits >= 8) {
@@ -88,19 +91,17 @@ export const INSTALL_COMMAND_WINDOWS = `irm ${WEB_APP}install.ps1 | iex`;
 export function decodePairingCode(text: string): PairingCode {
   const trimmed = text.trim().replace(/^https:\/\/[^#]*#/, '');
   if (!trimmed.startsWith(PAIRING_PREFIX)) throw new Error('This is not a Phone to Agent pairing code.');
-  let fields: unknown;
   try {
-    fields = JSON.parse(decoder.decode(fromBase64Url(trimmed.slice(PAIRING_PREFIX.length))));
+    const fields: unknown = JSON.parse(decoder.decode(fromBase64Url(trimmed.slice(PAIRING_PREFIX.length))));
+    if (Array.isArray(fields) && fields.length === 5 && fields.every((field) => typeof field === 'string')) {
+      const [agentName, apiKey, deviceId, secret, computerName] = fields as [string, string, string, string, string];
+      const secretBytes = fromBase64Url(secret);
+      if (secretBytes.length === 32) return { agentName, apiKey, deviceId, secret: secretBytes, computerName };
+    }
   } catch {
-    throw new Error('The pairing code is incomplete or damaged.');
+    // handled below
   }
-  if (!Array.isArray(fields) || fields.length !== 5 || fields.some((f) => typeof f !== 'string')) {
-    throw new Error('The pairing code is incomplete or damaged.');
-  }
-  const [agentName, apiKey, deviceId, secret, computerName] = fields as [string, string, string, string, string];
-  const secretBytes = fromBase64Url(secret);
-  if (secretBytes.length !== 32) throw new Error('The pairing code is incomplete or damaged.');
-  return { agentName, apiKey, deviceId, secret: secretBytes, computerName };
+  throw new Error('The pairing code is incomplete or damaged.');
 }
 
 export interface KeyPair {

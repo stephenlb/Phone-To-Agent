@@ -13,8 +13,7 @@ export default function Sessions() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { computers } = useStore();
-  const computer = computers.find((candidate) => candidate.id === id);
+  const computer = useStore(({ computers }) => computers.find((candidate) => candidate.id === id));
   const [sessions, setSessions] = useState<SessionInfo[]>();
   const [error, setError] = useState('');
   const [refreshing, setRefreshing] = useState(false);

@@ -25,40 +25,44 @@ function inline(text: string, theme: Theme): ReactNode[] {
   });
 }
 
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
+/** One block. While a reply streams in, only its last block changes. */
+const Block = memo(function Block({ text, isCode }: { text: string; isCode: boolean }) {
   const theme = useTheme();
+  if (isCode) {
+    return (
+      <ScrollView horizontal style={[styles.fence, { backgroundColor: theme.raised }]}>
+        <Text selectable style={[styles.fenceText, { color: theme.text }]}>{text}</Text>
+      </ScrollView>
+    );
+  }
+  return (
+    <Text selectable style={[styles.text, { color: theme.text }]}>
+      {text.split('\n').map((line, index) => {
+        const heading = /^#{1,6} (.*)$/.exec(line);
+        const content = inline(heading?.[1] ?? line.replace(/^(\s*)[-*] /, '$1• '), theme);
+        return (
+          <Fragment key={index}>
+            {index > 0 && '\n'}
+            {heading ? <Text style={styles.heading}>{content}</Text> : content}
+          </Fragment>
+        );
+      })}
+    </Text>
+  );
+});
+
+export function Markdown({ text }: { text: string }) {
   // Odd parts are inside a code fence. An unclosed fence is still streaming in.
   const parts = text.split(/^[ \t]*```[^\n]*\n?/m);
   return (
     <View style={styles.blocks}>
       {parts.map((part, index) => {
         const body = part.replace(/^\n+|\s+$/g, '');
-        if (!body) return null;
-        if (index % 2 === 1) {
-          return (
-            <ScrollView key={index} horizontal style={[styles.fence, { backgroundColor: theme.raised }]}>
-              <Text selectable style={[styles.fenceText, { color: theme.text }]}>{body}</Text>
-            </ScrollView>
-          );
-        }
-        return (
-          <Text key={index} selectable style={[styles.text, { color: theme.text }]}>
-            {body.split('\n').map((line, lineIndex) => {
-              const heading = /^#{1,6} (.*)$/.exec(line);
-              const content = inline(heading?.[1] ?? line.replace(/^(\s*)[-*] /, '$1• '), theme);
-              return (
-                <Fragment key={lineIndex}>
-                  {lineIndex > 0 && '\n'}
-                  {heading ? <Text style={styles.heading}>{content}</Text> : content}
-                </Fragment>
-              );
-            })}
-          </Text>
-        );
+        return body && <Block key={index} text={body} isCode={index % 2 === 1} />;
       })}
     </View>
   );
-});
+}
 
 const styles = StyleSheet.create({
   blocks: { gap: 12 },

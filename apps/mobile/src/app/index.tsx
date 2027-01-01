@@ -10,8 +10,8 @@ import { Row } from '../components/row';
 import { SessionRow } from '../components/session-row';
 import { confirm, showError } from '../lib/dialogs';
 import { useAddToHomeScreen } from '../lib/home-screen';
-import { type Chat, chatActivity, createChat, deleteChat, dismissNotice, refreshComputer, removeComputer, useStore, watchSessions } from '../lib/store';
-import { timeAgo } from '../lib/time';
+import { type ChatSummary, createChat, deleteChat, dismissNotice, recentChats, refreshComputer, removeComputer, useStore, watchSessions } from '../lib/store';
+import { timeAgo, useNow } from '../lib/time';
 import { column, useTheme } from '../lib/theme';
 
 const installCommands = [
@@ -24,13 +24,14 @@ const canShare = Platform.OS !== 'web' || (typeof navigator !== 'undefined' && '
 export default function Home() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
-  const { computers, chats, online, openSessions } = useStore();
+  const computers = useStore((state) => state.computers);
+  const online = useStore((state) => state.online);
+  const openSessions = useStore((state) => state.openSessions);
+  const recent = useStore(recentChats);
+  const now = useNow();
   useFocusEffect(useCallback(() => watchSessions(), []));
   const addToHomeScreen = useAddToHomeScreen();
   const [refreshing, setRefreshing] = useState(false);
-  const recent = Object.values(chats)
-    .filter((chat) => chat.messages.length > 0)
-    .sort((a, b) => b.updatedAt - a.updatedAt);
 
   const refresh = async () => {
     setRefreshing(true);
@@ -50,7 +51,7 @@ export default function Home() {
         .catch((error) => showError('Could not remove it', error));
     });
 
-  const askToDelete = (chat: Chat) =>
+  const askToDelete = (chat: ChatSummary) =>
     confirm('Delete this chat?', 'It is deleted from this phone only.', 'Delete', () => void deleteChat(chat.id));
 
   if (computers.length === 0) return <Welcome />;
@@ -96,7 +97,7 @@ export default function Home() {
             {computer.agents.map((agent) => {
               const active = recent
                 .filter((chat) => chat.computerId === computer.id && chat.agentId === agent.id)
-                .map(chatActivity)
+                .map((chat) => chat.activity)
                 .filter((activity) => activity !== 'idle');
               const activity = active.includes('permission') ? 'permission' : (active[0] ?? 'idle');
               return (
@@ -140,9 +141,9 @@ export default function Home() {
               <Row
                 key={chat.id}
                 icon={<AgentIcon type={type} name={chat.agentName} />}
-                title={chat.session?.title ?? chat.messages[0]!.text}
-                idleText={`${chat.agentName} · ${timeAgo(chat.updatedAt)}`}
-                activity={chatActivity(chat)}
+                title={chat.title}
+                idleText={`${chat.agentName} · ${timeAgo(chat.updatedAt, now)}`}
+                activity={chat.activity}
                 onPress={() => router.push({ pathname: '/chat/[id]', params: { id: chat.id } })}
                 onLongPress={() => askToDelete(chat)}
               />

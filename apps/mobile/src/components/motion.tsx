@@ -1,5 +1,5 @@
 /** Small movements that answer a touch or show progress. They stay still if the user prefers less motion. */
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { AccessibilityInfo, Animated, Easing, Platform, Pressable, type PressableProps, type StyleProp, StyleSheet, View, type ViewStyle } from 'react-native';
 
 const useNativeDriver = Platform.OS !== 'web'; // browsers have none
@@ -25,10 +25,12 @@ export function Springy({ style, children, ...props }: Omit<PressableProps, 'sty
 
 /** Lets new content rise into place. */
 export function Appear({ animate = true, children }: { animate?: boolean; children: ReactNode }) {
-  const [progress] = useState(() => new Animated.Value(animate && !isReduced ? 0 : 1));
+  const [isMoving] = useState(() => animate && !isReduced);
+  const [progress] = useState(() => new Animated.Value(isMoving ? 0 : 1));
   useEffect(() => {
+    if (!isMoving) return;
     Animated.timing(progress, { toValue: 1, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver }).start();
-  }, [progress]);
+  }, [progress, isMoving]);
   const translateY = progress.interpolate({ inputRange: [0, 1], outputRange: [12, 0] });
   return <Animated.View style={{ opacity: progress, transform: [{ translateY }] }}>{children}</Animated.View>;
 }
@@ -36,12 +38,11 @@ export function Appear({ animate = true, children }: { animate?: boolean; childr
 /** Three dots that take turns, while an agent works. */
 export function Dots({ color }: { color: string }) {
   const [time] = useState(() => new Animated.Value(0));
-  const loop = useRef<Animated.CompositeAnimation>(undefined);
   useEffect(() => {
     if (isReduced) return;
-    loop.current = Animated.loop(Animated.timing(time, { toValue: 1, duration: 1100, easing: Easing.linear, useNativeDriver }));
-    loop.current.start();
-    return () => loop.current?.stop();
+    const loop = Animated.loop(Animated.timing(time, { toValue: 1, duration: 1100, easing: Easing.linear, useNativeDriver }));
+    loop.start();
+    return () => loop.stop();
   }, [time]);
   return (
     <View accessibilityRole="progressbar" accessibilityLabel="Working" style={styles.dots}>

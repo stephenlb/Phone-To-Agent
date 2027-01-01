@@ -11,7 +11,7 @@ export const unstable_settings = { anchor: 'index' };
 
 export default function Layout() {
   const theme = useTheme();
-  const { ready } = useStore();
+  const ready = useStore((state) => state.ready);
   useEffect(() => {
     initStore().catch((error) => showError('Could not open your data', error));
   }, []);

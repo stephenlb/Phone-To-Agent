@@ -43,6 +43,7 @@
       ]
     ],
     "experiments": {
+      "reactCompiler": true,
       "baseUrl": "/Phone-To-Agent"
     }
   }

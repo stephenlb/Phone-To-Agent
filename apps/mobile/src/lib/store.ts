@@ -101,14 +101,15 @@ function setState(patch: Partial<State>): void {
   for (const listener of listeners) listener();
 }
 
-export function useStore(): State {
+/** Renders again only if what `select` returns is another value. Every piece of a live reply changes the state. */
+export function useStore<T>(select: (state: State) => T): T {
   return useSyncExternalStore(
     (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    () => state,
-    () => state,
+    () => select(state),
+    () => select(state),
   );
 }
 
@@ -272,6 +273,43 @@ export function chatActivity(chat: Chat): Activity {
 /** What the agent works on, followed by what waits in the queue. */
 const workingMessages = (chat: Chat) => chat.messages.filter((message) => message.status === 'working');
 
+/** What the list of chats shows. */
+export interface ChatSummary {
+  id: string;
+  computerId: string;
+  agentId: string;
+  agentName: string;
+  title: string;
+  updatedAt: number;
+  activity: Activity;
+}
+
+const summaries = new WeakMap<Chat, ChatSummary>();
+let recent: ChatSummary[] = [];
+
+/** Chats with messages, the latest first. The same array and items as before, unless something in them changed. */
+export function recentChats({ chats }: State): ChatSummary[] {
+  const next = Object.values(chats)
+    .filter((chat) => chat.messages.length > 0)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .map((chat) => {
+      let summary = summaries.get(chat);
+      if (!summary) {
+        const { id, computerId, agentId, agentName, updatedAt } = chat;
+        const title = chat.session?.title ?? chat.messages[0]!.text;
+        const fresh: ChatSummary = { id, computerId, agentId, agentName, title, updatedAt, activity: chatActivity(chat) };
+        const before = recent.find((other) => other.id === id);
+        summary = before && isSame(before, fresh) ? before : fresh;
+        summaries.set(chat, summary);
+      }
+      return summary;
+    });
+  if (next.length !== recent.length || next.some((summary, index) => summary !== recent[index])) recent = next;
+  return recent;
+}
+
+const isSame = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
 export function createChat(computerId: string, agent: AgentInfo): string {
   const id = randomId();
   const chat: Chat = { id, computerId, agentId: agent.id, agentName: agent.name, updatedAt: Date.now(), messages: [] };
@@ -357,6 +395,7 @@ async function followSession(chatId: string): Promise<void> {
     return isShown && chat?.session?.isFollowing ? { chat, session: chat.session } : undefined;
   };
   let known: number | undefined;
+  let isSaved = true;
   for (let shown = current(); shown; shown = current()) {
     let update: Partial<Chat>;
     let session: Partial<AttachedSession>;
@@ -365,7 +404,11 @@ async function followSession(chatId: string): Promise<void> {
       const history = await (await connectionTo(chat.computerId)).history(chat.agentId, shown.session.id, known);
       known = history.updatedAt;
       session = { state: history.state, canType: history.canType, queued: history.queued, error: undefined };
-      const messages = history.messages?.map((item, index): Message => ({ ...item, id: `history-${index}`, status: 'done' }));
+      const messages = history.messages?.map((item, index): Message => {
+        const message: Message = { ...item, id: `history-${index}`, status: 'done' };
+        const before = state.chats[chatId]?.messages[index];
+        return before && isSame(before, message) ? before : message; // so that it is not rendered again
+      });
       update = messages ? { messages, updatedAt: history.updatedAt } : {};
     } catch (error) {
       update = {};
@@ -374,13 +417,19 @@ async function followSession(chatId: string): Promise<void> {
     // The user may have sent a message in the meantime. Then the chat goes its own way.
     if (state.chats[chatId]?.session?.isFollowing) {
       updateChat(chatId, (chat) => ({ ...update, session: { ...chat.session!, ...session } }));
-      if (update.messages) void saveChat(chatId);
+      if (update.messages) isSaved = false;
+      // Encrypting a long chat takes a while, and there is more to come.
+      if (!isSaved && session.state !== 'working') {
+        isSaved = true;
+        void saveChat(chatId);
+      }
     }
     await new Promise<void>((resolve) => {
       followNow = resolve;
       setTimeout(resolve, (session.state === 'working' && session.canType) || session.queued?.length ? FOLLOW_ACTIVE_MS : FOLLOW_MS);
     });
   }
+  if (!isSaved) void saveChat(chatId);
   following.delete(chatId);
 }
 
