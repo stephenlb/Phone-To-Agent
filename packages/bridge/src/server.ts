@@ -19,9 +19,10 @@ import {
 import { setTimeout as sleep } from 'node:timers/promises';
 import { adapters, type AgentConfig } from './agents/index.ts';
 import { pressEscape, typeInto } from './agents/panes.ts';
-import { findSession, listSessions, readHistory } from './agents/sessions.ts';
+import { findSession, listSessions, readHistory, type Session } from './agents/sessions.ts';
 import { OneTimeKeys } from './one-time-keys.ts';
 import type { Config, Conversation, Device, Store } from './store.ts';
+import { TypingQueue } from './typing-queue.ts';
 
 /** Handed out with `info`. Allows this many messages before the first reply. */
 const NEW_KEYS = 10;
@@ -29,6 +30,9 @@ const NEW_KEYS = 10;
 const REPLACEMENT_KEYS = 2;
 const EVENT_FLUSH_MS = 100;
 const APPROVAL_TIMEOUT_MS = 30 * 60_000;
+/** Each waiting message occupies a slot, and answers to permission requests need free ones. See CONCURRENCY. */
+const MAX_WAITING = 16;
+const ID = /^[A-Za-z0-9_-]{22}$/;
 
 interface OpenApproval {
   deviceId: string;
@@ -36,27 +40,38 @@ interface OpenApproval {
   answer: (allow: boolean) => void;
 }
 
+type RunningProgress = Progress & Required<Pick<Progress, 'text' | 'tools'>>;
+
 export class BridgeServer {
   private readonly store: Store;
   private readonly findAgents: () => void;
   private readonly oneTimeKeys = new OneTimeKeys();
-  private readonly busy = new Set<string>();
+  /** Resolves when the last message of a conversation is done, by conversation id. */
+  private readonly lastTurns = new Map<string, Promise<void>>();
+  /** Chat messages that wait for an earlier one. */
+  private waiting = 0;
+  private readonly typing: TypingQueue;
   private readonly approvals = new Map<string, OpenApproval>();
-  /** Chat requests in progress, by request id. */
-  private readonly running = new Map<string, { deviceId: string; progress: Required<Progress> }>();
+  /** Chat requests in progress or waiting, by request id. */
+  private readonly running = new Map<string, { deviceId: string; progress: RunningProgress }>();
 
   /** `findAgents` adds agents that were installed since. */
   constructor(store: Store, findAgents: () => void = () => {}) {
     this.store = store;
     this.findAgents = findAgents;
+    this.typing = new TypingQueue(
+      (...message) => this.typeWhenIdle(...message),
+      (deviceId) => this.store.readDevice(deviceId) !== undefined,
+    );
   }
 
   /**
    * Processes one sealed request and returns the sealed result chunks.
    * Throws only when the sender cannot be authenticated; the message then
    * travels unencrypted, so it must not contain anything sensitive.
+   * Calls `onAccepted` once the request has its place in the queue and `progress` knows about it.
    */
-  async handle(text: string, signal: AbortSignal, send: (event: SealedEvent) => void): Promise<string[]> {
+  async handle(text: string, signal: AbortSignal, send: (event: SealedEvent) => void, onAccepted = () => {}): Promise<string[]> {
     const envelope = parseEnvelope(text);
     const device = this.store.readDevice(envelope.deviceId);
     if (!device) throw new Error('This phone is not paired with this computer.');
@@ -81,7 +96,9 @@ export class BridgeServer {
     const events = new EventBuffer(sealer, send);
     let result: BridgeResult;
     try {
-      result = await this.run(device, envelope.requestId, request, signal, events);
+      const running = this.run(device, envelope.requestId, request, signal, events);
+      onAccepted();
+      result = await running;
     } catch (error) {
       result = { ok: false, error: signal.aborted ? 'Stopped.' : error instanceof Error ? error.message : String(error) };
     }
@@ -114,13 +131,13 @@ export class BridgeServer {
         return { ok: true, op: 'claim', publicKey, computerName: config.computerName, agents: agentInfo(config) };
       }
       case 'info':
-        return { ok: true, op: 'info', computerName: config.computerName, agents: agentInfo(config) };
+        return { ok: true, op: 'info', computerName: config.computerName, agents: agentInfo(config), canQueue: true };
       case 'unpair':
         this.store.removeDevice(device.id);
         console.log(`${JSON.stringify(device.name)} unpaired itself.`);
         return { ok: true, op: 'unpair' };
       case 'chat':
-        return this.chat(config, device, requestId, request, signal, events);
+        return this.chat(device, requestId, request, signal, events);
       case 'sessions': {
         const sessions = await listSessions(config.agents, this.store.sessionsOf(device.id));
         const invitations = this.store.readDevice(device.id)?.invitations?.filter(({ until }) => until > Date.now());
@@ -137,14 +154,28 @@ export class BridgeServer {
         const session = await findSession(agent, request.sessionId);
         const { state, updatedAt } = session;
         const messages = updatedAt === request.known ? undefined : readHistory(agent, session);
-        return { ok: true, op: 'history', state, canType: session.link !== undefined || session.pane !== undefined, updatedAt, messages };
+        const queued = this.typing.list(device.id, request.sessionId);
+        return { ok: true, op: 'history', state, canType: canType(session), updatedAt, messages, queued };
       }
-      case 'type':
-        await this.typeIntoSession(findAgent(config, request.agentId), request.sessionId, request.text);
+      case 'type': {
+        const { agentId, sessionId, text, queue } = request;
+        if (typeof text !== 'string' || !text.trim()) throw new Error('The message is empty.');
+        const agent = findAgent(config, agentId);
+        const session = await findSession(agent, sessionId);
+        if (!canType(session)) throw new Error(NOT_OPEN);
+        if (queue) this.typing.add(device.id, agentId, sessionId, text);
+        // While it asks for permission, the text could count as the answer.
+        else if (session.state !== 'open' || this.typing.isActive(sessionId)) {
+          throw new Error('The agent is busy on the computer. Wait until it is done, or stop it.');
+        } else await enterText(agent, session, text);
         return { ok: true, op: 'type' };
+      }
+      case 'unqueue':
+        this.typing.remove(device.id, request.sessionId, request.messageId);
+        return { ok: true, op: 'unqueue' };
       case 'interrupt': {
         const { link, pane, state } = await findSession(findAgent(config, request.agentId), request.sessionId);
-        if (!link && !pane) throw new Error('This session is no longer open in a terminal that can be reached.');
+        if (!link && !pane) throw new Error(NOT_OPEN);
         if (state !== 'working' && state !== 'waiting') return { ok: true, op: 'interrupt' };
         if (link) await link.stop();
         else pressEscape(pane!);
@@ -154,7 +185,8 @@ export class BridgeServer {
         const running = request.requestIds.flatMap((id): Progress[] => {
           const item = this.running.get(id);
           if (item?.deviceId !== device.id) return [];
-          return [id === request.detail ? item.progress : { requestId: id, approvals: item.progress.approvals }];
+          const { isQueued, approvals } = item.progress;
+          return [id === request.detail ? item.progress : { requestId: id, isQueued, approvals }];
         });
         return { ok: true, op: 'progress', running };
       }
@@ -169,43 +201,79 @@ export class BridgeServer {
     }
   }
 
-  private async typeIntoSession(agent: AgentConfig, sessionId: string, text: string): Promise<void> {
-    if (typeof text !== 'string' || !text.trim()) throw new Error('The message is empty.');
-    const { link, pane, state, updatedAt } = await findSession(agent, sessionId);
-    if (!link && !pane) throw new Error('This session is no longer open in a terminal that can be reached.');
+  /** For the queue: enters the text if the agent is idle, and waits until the agent reacts. */
+  private async typeWhenIdle(agentId: string, sessionId: string, text: string, onStart: () => boolean): Promise<boolean> {
+    const agent = findAgent(this.store.readConfig(), agentId);
+    const session = await findSession(agent, sessionId);
+    if (!canType(session)) throw new Error(NOT_OPEN);
     // While it asks for permission, the text could count as the answer.
-    if (state !== 'open') throw new Error('The agent is busy on the computer. Wait until it is done, or stop it.');
-    if (link) return link.send(text);
-    await typeInto(pane!, text);
-    for (let i = 0; i < 20; i++) {
-      await sleep(250);
-      const now = await findSession(agent, sessionId);
-      if (now.state !== 'open' || now.updatedAt !== updatedAt) return;
-    }
-    throw new Error('The terminal did not react to the message. Have a look at it on the computer.');
+    if (session.state !== 'open' || !onStart()) return false;
+    await enterText(agent, session, text);
+    // Otherwise the next message could go out before this one has started.
+    if (session.link) await hasReacted(agent, session).catch(() => {});
+    return true;
   }
 
+  /** Waits for the earlier messages of the conversation, and then runs the agent. */
   private async chat(
-    config: Config,
     device: Device,
     requestId: string,
     request: Extract<BridgeRequest, { op: 'chat' }>,
     signal: AbortSignal,
     events: EventBuffer,
   ): Promise<BridgeResult> {
-    const agent = findAgent(config, request.agentId);
+    findAgent(this.store.readConfig(), request.agentId);
     if (typeof request.text !== 'string' || !request.text.trim()) throw new Error('The message is empty.');
+    const conversationId = request.conversationId ?? request.newConversationId ?? randomId();
+    if (!ID.test(conversationId)) throw new Error('Unexpected request.');
 
-    const conversationId = request.conversationId ?? randomId();
-    const existing = request.conversationId ? this.store.readConversation(conversationId) : undefined;
-    if (request.conversationId && (existing?.deviceId !== device.id || existing.agentId !== agent.id)) {
+    // Everything up to the first `await` happens in the order in which the messages arrive.
+    const previous = this.lastTurns.get(conversationId);
+    if (previous && this.waiting >= MAX_WAITING) throw new Error('Too many messages are waiting. Send this again when the agent is done.');
+    let end = () => {};
+    const ended = new Promise<void>((resolve) => (end = resolve));
+    // Includes the earlier ones, because this message may leave the queue before they are done.
+    const turn = previous ? previous.then(() => ended) : ended;
+    this.lastTurns.set(conversationId, turn);
+    void turn.then(() => {
+      if (this.lastTurns.get(conversationId) === turn) this.lastTurns.delete(conversationId);
+    });
+    const progress: RunningProgress = { requestId, approvals: [], text: '', tools: [] };
+    this.running.set(requestId, { deviceId: device.id, progress });
+    try {
+      if (previous) {
+        progress.isQueued = true;
+        this.waiting++;
+        try {
+          await unlessAborted(previous, signal);
+        } finally {
+          this.waiting--;
+          delete progress.isQueued;
+        }
+        // Much may have changed in the meantime.
+        if (!this.store.readDevice(device.id)) throw new Error('This phone is not paired with this computer.');
+      }
+      return await this.runTurn(device, conversationId, request, progress, signal, events);
+    } finally {
+      this.running.delete(requestId);
+      end();
+    }
+  }
+
+  private async runTurn(
+    device: Device,
+    conversationId: string,
+    request: Extract<BridgeRequest, { op: 'chat' }>,
+    progress: RunningProgress,
+    signal: AbortSignal,
+    events: EventBuffer,
+  ): Promise<BridgeResult> {
+    const agent = findAgent(this.store.readConfig(), request.agentId);
+    const existing = this.store.readConversation(conversationId);
+    const isOwn = existing?.deviceId === device.id && existing.agentId === agent.id;
+    if (existing ? !isOwn : request.conversationId) {
       throw new Error('The computer no longer has this conversation. Start a new one.');
     }
-    if (this.busy.has(conversationId)) throw new Error('The agent is still working on your previous message.');
-
-    this.busy.add(conversationId);
-    const progress: Required<Progress> = { requestId, approvals: [], text: '', tools: [] };
-    this.running.set(requestId, { deviceId: device.id, progress });
     const emit = (event: BridgeEvent) => {
       if (event.type === 'delta') progress.text += event.text;
       else if (event.type === 'tool') progress.tools.push({ name: event.name, detail: event.detail });
@@ -242,9 +310,6 @@ export class BridgeServer {
       // Include the id so the phone can carry on in the same conversation, if it got that far.
       const saved = this.store.readConversation(conversationId) ? conversationId : undefined;
       return { ok: false, error: error instanceof Error ? error.message : String(error), conversationId: saved };
-    } finally {
-      this.busy.delete(conversationId);
-      this.running.delete(requestId);
     }
   }
 
@@ -276,6 +341,42 @@ export class BridgeServer {
       this.approvals.set(approval.id, { deviceId, approval, answer });
       emit({ type: 'approval', approval });
     });
+  }
+}
+
+const NOT_OPEN = 'This session is no longer open in a terminal that can be reached.';
+
+const canType = ({ link, pane }: Session) => link !== undefined || pane !== undefined;
+
+async function enterText(agent: AgentConfig, session: Session, text: string): Promise<void> {
+  if (session.link) return session.link.send(text);
+  await typeInto(session.pane!, text);
+  if (!(await hasReacted(agent, session))) {
+    throw new Error('The terminal did not react to the message. Have a look at it on the computer.');
+  }
+}
+
+/** Waits a few seconds for something to happen in a session. */
+async function hasReacted(agent: AgentConfig, { id, updatedAt }: Session): Promise<boolean> {
+  for (let i = 0; i < 20; i++) {
+    await sleep(250);
+    const now = await findSession(agent, id);
+    if (now.state !== 'open' || now.updatedAt !== updatedAt) return true;
+  }
+  return false;
+}
+
+async function unlessAborted(promise: Promise<void>, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  let abort = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+  });
+  try {
+    await Promise.race([promise, aborted]);
+  } finally {
+    signal.removeEventListener('abort', abort);
   }
 }
 

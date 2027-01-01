@@ -1,5 +1,6 @@
 /** Adapters that turn each agent CLI into the same small interface. */
 import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { BridgeEvent } from '@phone-to-agent/protocol';
 import { listLoaded, runInCodex } from '../codex-link.ts';
 import { describeApproval } from './approval.ts';
@@ -212,7 +213,13 @@ async function codexWindow(session: string, turn: Turn): Promise<string> {
 }
 
 const codex: Adapter = async (agent, turn) => {
-  const open = turn.session ? (await listLoaded()).get(turn.session) : undefined;
+  const look = async () => (turn.session ? (await listLoaded()).get(turn.session) : undefined);
+  let open = await look();
+  // After a turn, Codex takes a moment to become idle, and the next message may be waiting already.
+  for (let i = 0; i < 5 && open?.takesMessages && open.state === 'working'; i++) {
+    await sleep(300);
+    open = await look();
+  }
   if (open?.takesMessages) {
     if (open.state !== 'open') throw new Error('The agent is busy on the computer. Wait until it is done, or stop it there.');
     return codexWindow(turn.session!, turn);

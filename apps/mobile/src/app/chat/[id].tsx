@@ -1,3 +1,4 @@
+import type { QueuedMessage } from '@phone-to-agent/protocol';
 import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { type ComponentRef, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -7,7 +8,10 @@ import { ApprovalCard } from '../../components/approval-card';
 import { Markdown } from '../../components/markdown';
 import { Appear, Dots, Springy } from '../../components/motion';
 import { showError } from '../../lib/dialogs';
-import { type AttachedSession, interruptSession, type Message, sendMessage, setOpenChat, stopChat, typeInSession, useStore } from '../../lib/store';
+import {
+  type AttachedSession, chatActivity, interruptSession, type Message,
+  sendMessage, setOpenChat, stopCurrent, stopMessage, typeInSession, unqueueInSession, useStore,
+} from '../../lib/store';
 import { column, useTheme } from '../../lib/theme';
 
 // Approximate native header height, which the keyboard offset must include.
@@ -43,10 +47,10 @@ export default function ChatScreen() {
 
   const computer = computers.find((candidate) => candidate.id === chat.computerId);
   const type = computer?.agents.find((agent) => agent.id === chat.agentId)?.type;
-  const last = chat.messages.at(-1);
   const live = chat.session?.isFollowing && chat.session.canType ? chat.session : undefined;
-  const working = live ? live.state !== 'open' : last?.status === 'working';
-  const canSend = !working && !typing && draft.trim() !== '';
+  const working = live ? live.state !== 'open' : chatActivity(chat) !== 'idle';
+  const canSend = (!working || computer?.canQueue === true) && !typing && draft.trim() !== '';
+  const messages = [...chat.messages, ...(chat.session?.isFollowing ? (chat.session.queued ?? []) : []).flatMap(showQueued)];
 
   const send = () => {
     if (!canSend) return;
@@ -56,14 +60,18 @@ export default function ChatScreen() {
     setTyping(true);
     typeInSession(chat.id, text)
       .catch((error) => {
-        setDraft(text);
+        setDraft((draft) => (draft ? `${text}\n\n${draft}` : text)); // the user may be writing the next one
         showError('Not sent', error);
       })
       .finally(() => setTyping(false));
   };
   const stop = () => {
     if (live) interruptSession(chat.id).catch((error) => showError('Could not stop the agent', error));
-    else stopChat(chat.id);
+    else stopCurrent(chat.id);
+  };
+  const cancel = (messageId: string) => {
+    if (!chat.session?.isFollowing) return stopMessage(chat.id, messageId);
+    unqueueInSession(chat.id, messageId).catch((error) => showError('Could not remove the message', error));
   };
 
   return (
@@ -81,7 +89,7 @@ export default function ChatScreen() {
             </View>
           ),
         }} />
-      {chat.messages.length === 0 ? (
+      {messages.length === 0 ? (
         <View style={styles.screen}>
           {chat.session?.error ? (
             <Text accessibilityRole="alert" style={[styles.hint, { color: theme.danger }]}>{chat.session.error}</Text>
@@ -98,11 +106,11 @@ export default function ChatScreen() {
       ) : (
         <FlatList
           inverted
-          data={[...chat.messages].reverse()}
+          data={messages.reverse()}
           keyExtractor={(message) => message.id}
           renderItem={({ item }) => (
             <Appear animate={!seen.current!.has(item.id)}>
-              <Bubble chatId={chat.id} message={item} />
+              <Bubble chatId={chat.id} message={item} onCancel={() => cancel(item.id)} />
             </Appear>
           )}
           contentContainerStyle={styles.messages}
@@ -114,7 +122,7 @@ export default function ChatScreen() {
         <View accessibilityLiveRegion="polite" style={styles.session}>
           {(typing || chat.session.state === 'working') && <Dots color={theme.link} />}
           <Text style={[styles.sessionText, { color: theme.muted }]}>
-            {describeSession(chat.session, type)}
+            {describeSession(chat.session, type, computer?.canQueue)}
           </Text>
         </View>
       )}
@@ -131,19 +139,22 @@ export default function ChatScreen() {
             accessibilityLabel="Message"
             style={[styles.input, { color: theme.text }]}
           />
-          <Springy
-            accessibilityLabel={working ? 'Stop' : 'Send'}
-            disabled={!working && !canSend}
-            hitSlop={6}
-            onPress={working ? stop : send}
-            style={[styles.send, { backgroundColor: working ? theme.text : canSend ? theme.accent : theme.raised }]}
-          >
-            {working ? (
+          {working && (
+            <Springy accessibilityLabel="Stop" hitSlop={4} onPress={stop} style={[styles.send, { backgroundColor: theme.text }]}>
               <View style={[styles.stopIcon, { backgroundColor: theme.background }]} />
-            ) : (
+            </Springy>
+          )}
+          {(!working || canSend) && (
+            <Springy
+              accessibilityLabel={working ? 'Add to queue' : 'Send'}
+              disabled={!canSend}
+              hitSlop={4}
+              onPress={send}
+              style={[styles.send, { backgroundColor: canSend ? theme.accent : theme.raised }]}
+            >
               <Text style={[styles.sendIcon, { color: canSend ? theme.onAccent : theme.muted }]}>↑</Text>
-            )}
-          </Springy>
+            </Springy>
+          )}
         </View>
       </View>
     </KeyboardAvoidingView>
@@ -155,23 +166,44 @@ function resetHeight(field: HTMLTextAreaElement): HTMLTextAreaElement {
   return field;
 }
 
-function describeSession({ state, canType }: AttachedSession, type: string | undefined): string {
+function describeSession({ state, canType }: AttachedSession, type: string | undefined, canQueue: boolean | undefined): string {
   if (state === 'closed') return 'Started on your computer. Send a message to continue it.';
   if (canType) {
     if (state === 'waiting') return 'It asks something in the terminal. Answer it there, or stop it here.';
-    return `${state === 'working' ? 'Working in' : 'Connected to'} the terminal on your computer. Your messages go straight into it.`;
+    if (state === 'working') return `Working in the terminal on your computer.${canQueue ? ' New messages wait until it is done.' : ''}`;
+    return 'Connected to the terminal on your computer. Your messages go straight into it.';
   }
   const now = { working: 'Working', waiting: 'Asks something', open: 'Open' }[state];
   const advice = type === 'claude' ? ' To write into the original, restart it there once: claude --continue' : '';
   return `${now} on your computer, and shown live here. If you send a message, it continues in a copy, and the original stays as it is.${advice}`;
 }
 
-function Bubble({ chatId, message }: { chatId: string; message: Message }) {
+/** Messages that wait for a terminal look like those that wait in a chat. */
+function showQueued({ id, text, error }: QueuedMessage): Message[] {
+  return [
+    { id: `question-${id}`, role: 'user', text, tools: [], status: 'done' },
+    { id, role: 'agent', text: '', tools: [], status: 'working', isQueued: true, error },
+  ];
+}
+
+function Bubble({ chatId, message, onCancel }: { chatId: string; message: Message; onCancel: () => void }) {
   const theme = useTheme();
   if (message.role === 'user') {
     return (
       <View style={[styles.question, { backgroundColor: theme.accent }]}>
         <Text selectable style={[styles.questionText, { color: theme.onAccent }]}>{message.text}</Text>
+      </View>
+    );
+  }
+  if (message.isQueued) {
+    return (
+      <View style={styles.queued}>
+        <Text accessibilityRole={message.error ? 'alert' : undefined} style={[styles.queuedText, { color: message.error ? theme.danger : theme.muted }]}>
+          {message.error ? `Not delivered. ${message.error}` : 'Queued'}
+        </Text>
+        <Pressable accessibilityRole="button" accessibilityLabel={message.error ? 'Remove message' : 'Cancel queued message'} hitSlop={12} onPress={onCancel}>
+          <Text style={[styles.queuedText, styles.stepName, { color: theme.link }]}>{message.error ? 'Remove' : 'Cancel'}</Text>
+        </Pressable>
       </View>
     );
   }
@@ -221,6 +253,8 @@ const styles = StyleSheet.create({
   question: { alignSelf: 'flex-end', maxWidth: '85%', borderRadius: 20, borderBottomRightRadius: 6, paddingHorizontal: 14, paddingVertical: 10 },
   questionText: { fontSize: 16, lineHeight: 22 },
   answer: { gap: 10 },
+  queued: { alignSelf: 'flex-end', maxWidth: '85%', flexDirection: 'row', gap: 12, marginTop: -12 },
+  queuedText: { flexShrink: 1, fontSize: 13, lineHeight: 18 },
   steps: { gap: 4, borderLeftWidth: 2, paddingLeft: 10 },
   step: { fontSize: 13, lineHeight: 18 },
   stepName: { fontWeight: '600' },
@@ -233,7 +267,7 @@ const styles = StyleSheet.create({
   session: { ...column, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 20, paddingVertical: 8 },
   sessionText: { flex: 1, fontSize: 13, lineHeight: 18 },
   bottom: { ...column, paddingHorizontal: 12, paddingTop: 6 },
-  composer: { flexDirection: 'row', alignItems: 'flex-end', borderWidth: 1, borderRadius: 25, padding: 6 },
+  composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, borderWidth: 1, borderRadius: 25, padding: 6 },
   input: { flex: 1, minHeight: 36, maxHeight: 140, paddingHorizontal: 12, paddingTop: 7, paddingBottom: 7, fontSize: 16, lineHeight: 22, ...Platform.select({ web: { outlineStyle: 'none' as 'solid' } }) },
   send: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   stopIcon: { width: 12, height: 12, borderRadius: 3 },

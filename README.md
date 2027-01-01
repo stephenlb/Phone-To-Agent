@@ -66,6 +66,12 @@ Claude takes the messages itself, through a small plugin that the installation p
 which recent versions start by themselves. With older versions of either, start the session in tmux: `tmux new codex`. Permission questions in a terminal have to be answered there; in chats that you start on the phone,
 the app asks you, with **Allow** and **Deny**.
 
+## Several messages at once
+
+You do not have to wait for a reply. Messages that you send while the agent works are queued on the computer, and run one
+after the other, also if you close the app. **Cancel** takes one back. **Stop** ends only what the agent is doing now, and
+it then goes on with the next message. Restarting the service or the computer empties the queue.
+
 ## Let any agent control it
 
 The installation adds a [skill](skills/phone-to-agent/SKILL.md) for Claude, Codex, and the other agents that read

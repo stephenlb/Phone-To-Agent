@@ -145,6 +145,8 @@ export interface ToolUse {
 
 export interface Progress {
   requestId: string;
+  /** It waits until the agent is done with earlier messages of the same chat. */
+  isQueued?: boolean;
   approvals: Approval[];
   text?: string;
   tools?: ToolUse[];
@@ -174,16 +176,32 @@ export interface HistoryItem {
   tools: ToolUse[];
 }
 
+/** A message that waits until the agent in a terminal is done. */
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  /** Why it could not be delivered. It then stays until the phone removes it. */
+  error?: string;
+}
+
 export type BridgeRequest =
   | { op: 'claim'; publicKey: string; deviceName: string }
   | { op: 'info' }
-  /** `sessionId` continues a closed session from `sessions`, or a copy of one that is open. */
-  | { op: 'chat'; agentId: string; text: string; conversationId?: string; sessionId?: string }
+  /**
+   * `sessionId` continues a closed session from `sessions`, or a copy of one that is open.
+   * Messages of one conversation run one after the other. `newConversationId` is chosen by the phone, so that it can
+   * send more messages before the first reply: the first one starts the conversation, and the others continue it.
+   */
+  | { op: 'chat'; agentId: string; text: string; conversationId?: string; newConversationId?: string; sessionId?: string }
   | { op: 'sessions' }
   /** Messages are left out if nothing changed since `known`, an earlier `updatedAt`. */
   | { op: 'history'; agentId: string; sessionId: string; known?: number }
-  /** Types into the terminal in which a session is open, or presses Escape there. */
-  | { op: 'type'; agentId: string; sessionId: string; text: string }
+  /**
+   * Types into the terminal in which a session is open, or presses Escape there. With `queue`, the message waits
+   * on the computer until the agent is done, and `history` lists it until then. `unqueue` takes it back.
+   */
+  | { op: 'type'; agentId: string; sessionId: string; text: string; queue?: boolean }
+  | { op: 'unqueue'; sessionId: string; messageId: string }
   | { op: 'interrupt'; agentId: string; sessionId: string }
   /** Asks about chat requests without live events. Text and tools are only returned for `detail`. */
   | { op: 'progress'; requestIds: string[]; detail?: string }
@@ -205,14 +223,16 @@ export type BridgeEvent =
 /** Authoritative outcome, sent as Blocks artifacts when the request ends. */
 export type BridgeResult =
   | { ok: true; op: 'claim'; publicKey: string; computerName: string; agents: AgentInfo[] }
-  | { ok: true; op: 'info'; computerName: string; agents: AgentInfo[] }
+  /** `canQueue` is missing on older bridges, which refuse messages while the agent works. */
+  | { ok: true; op: 'info'; computerName: string; agents: AgentInfo[]; canQueue?: boolean }
   | { ok: true; op: 'chat'; text: string; conversationId: string }
   /** `invitations` are pairing codes of computers that the user added from this one. */
   | { ok: true; op: 'sessions'; sessions: SessionInfo[]; invitations?: string[] }
   | { ok: true; op: 'invitation-done' }
   | { ok: true; op: 'type' }
+  | { ok: true; op: 'unqueue' }
   | { ok: true; op: 'interrupt' }
-  | { ok: true; op: 'history'; state: SessionState; canType: boolean; updatedAt: number; messages?: HistoryItem[] }
+  | { ok: true; op: 'history'; state: SessionState; canType: boolean; updatedAt: number; messages?: HistoryItem[]; queued?: QueuedMessage[] }
   /** Requests that are not listed have ended. */
   | { ok: true; op: 'progress'; running: Progress[] }
   | { ok: true; op: 'approve' }

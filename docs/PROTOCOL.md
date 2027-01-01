@@ -46,6 +46,10 @@ Each request is one Blocks task.
 - Claude sessions take `type` and `interrupt` through a plugin that Claude Code loads in each of them. The bridge puts the
   message in `~/.phone-to-agent/sessions`, readable only by your user, and removes it if the session does not take it within
   4 seconds. Claude then asks for permission as usual, in the terminal. Programs that run as your user could write there too.
+- Messages that arrive while the agent works wait on the computer, in order. In a chat, each waiting message is an open
+  request, up to 16 at a time. For a session in a terminal, `type` with `queue` stores up to 20 messages, and `history`
+  lists them to the phone that sent them. The bridge types one when the agent is idle, never while it asks for permission.
+  The queue is in memory only: a restart of the bridge empties it. Nothing that a revoked phone left in it runs.
 - If the bridge does not acknowledge within 40 seconds, the phone cancels, so that an old message does not run later.
 
 ## A new key for every message

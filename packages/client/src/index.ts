@@ -61,6 +61,8 @@ export interface ChatOptions {
   agentId: string;
   text: string;
   conversationId?: string;
+  /** Instead, for messages before the first reply: an id of the app's choice, from `randomId`. */
+  newConversationId?: string;
   /** Continues a session that was started on the computer. */
   sessionId?: string;
   /** Stops the agent. */
@@ -69,6 +71,8 @@ export interface ChatOptions {
   detach?: AbortSignal;
   onEvent?: (event: BridgeEvent) => void;
   onSent?: (pending: PendingRequest) => void;
+  /** The computer has the message. One that is sent after this runs after it. */
+  onReceived?: () => void;
 }
 
 type Success<Op> = Extract<BridgeResult, { ok: true; op: Op }>;
@@ -129,9 +133,17 @@ export class Connection {
     return this.expect('history', await this.request({ op: 'history', agentId, sessionId, known }));
   }
 
-  /** Types into a session that is open in a terminal. Its history then shows what happens. */
-  async type(agentId: string, sessionId: string, text: string): Promise<void> {
-    this.expect('type', await this.request({ op: 'type', agentId, sessionId, text }));
+  /**
+   * Types into a session that is open in a terminal. Its history then shows what happens.
+   * With `queue`, the computer keeps the message until the agent is done.
+   */
+  async type(agentId: string, sessionId: string, text: string, queue?: boolean): Promise<void> {
+    this.expect('type', await this.request({ op: 'type', agentId, sessionId, text, queue }));
+  }
+
+  /** Takes back a message that waits for such a session. */
+  async unqueue(sessionId: string, messageId: string): Promise<void> {
+    this.expect('unqueue', await this.request({ op: 'unqueue', sessionId, messageId }));
   }
 
   /** Interrupts such a session. */
@@ -157,8 +169,8 @@ export class Connection {
   }
 
   async chat(options: ChatOptions): Promise<ChatResult> {
-    const { agentId, text, conversationId, sessionId } = options;
-    const result = await this.request({ op: 'chat', agentId, text, conversationId, sessionId }, options);
+    const { agentId, text, conversationId, newConversationId, sessionId } = options;
+    const result = await this.request({ op: 'chat', agentId, text, conversationId, newConversationId, sessionId }, options);
     return result.ok ? this.expect('chat', result) : result;
   }
 
@@ -215,7 +227,7 @@ export class Connection {
   private async finish(
     session: TaskSession,
     pending: PendingRequest,
-    { signal, detach, onEvent }: Pick<ChatOptions, 'signal' | 'detach' | 'onEvent'>,
+    { signal, detach, onEvent, onReceived }: Pick<ChatOptions, 'signal' | 'detach' | 'onEvent' | 'onReceived'>,
     detectOffline = false,
   ): Promise<BridgeResult> {
     const opener = new ReplyOpener(this.key, pending);
@@ -248,6 +260,7 @@ export class Connection {
     const acknowledged = () => {
       clearTimeout(timer);
       isAcknowledged = true;
+      onReceived?.();
       detachIfReady();
     };
     // The SDK sends status messages of its own, even before the bridge sees the request.

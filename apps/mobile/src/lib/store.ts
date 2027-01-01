@@ -8,11 +8,13 @@ import {
   OfflineError,
   pairWithCode,
   type PendingRequest,
+  StoppedError,
 } from '@phone-to-agent/client';
 import {
   type AgentInfo,
   type Approval,
   type BridgeEvent,
+  type QueuedMessage,
   type SessionInfo,
   type SessionState,
   type ToolUse,
@@ -35,6 +37,8 @@ export interface Computer {
   id: string;
   name: string;
   agents: AgentInfo[];
+  /** It takes messages while an agent works. Computers with an older version do not. */
+  canQueue?: boolean;
   /** The computer that brought it here, until the user has seen the notice. */
   addedBy?: string;
 }
@@ -50,6 +54,8 @@ export interface Message {
   pending?: PendingRequest;
   /** What the agent is waiting for permission to do. */
   approvals?: Approval[];
+  /** It waits until the agent is done with the earlier messages. */
+  isQueued?: boolean;
 }
 
 export interface AttachedSession {
@@ -60,6 +66,8 @@ export interface AttachedSession {
   canType: boolean;
   /** The chat shows what happens on the computer, until a message from the phone goes elsewhere. */
   isFollowing: boolean;
+  /** Messages from this phone that wait on the computer until the agent is done. */
+  queued?: QueuedMessage[];
   error?: string;
 }
 
@@ -220,9 +228,9 @@ export async function refreshComputer(id: string): Promise<void> {
     setState({ online: { ...state.online, [id]: false } });
     throw error;
   }
-  const { computerName: name, agents } = info;
+  const { computerName: name, agents, canQueue } = info;
   setState({
-    computers: state.computers.map((computer) => (computer.id === id ? { ...computer, name, agents } : computer)),
+    computers: state.computers.map((computer) => (computer.id === id ? { ...computer, name, agents, canQueue } : computer)),
     online: { ...state.online, [id]: true },
   });
   await saveComputers();
@@ -256,10 +264,13 @@ export async function removeComputer(id: string): Promise<boolean> {
 export type Activity = 'permission' | 'working' | 'idle';
 
 export function chatActivity(chat: Chat): Activity {
-  const last = chat.messages.at(-1);
-  if (last?.status !== 'working') return 'idle';
-  return last.approvals?.length ? 'permission' : 'working';
+  const working = workingMessages(chat);
+  if (working.length === 0) return 'idle';
+  return working.some((message) => message.approvals?.length) ? 'permission' : 'working';
 }
+
+/** What the agent works on, followed by what waits in the queue. */
+const workingMessages = (chat: Chat) => chat.messages.filter((message) => message.status === 'working');
 
 export function createChat(computerId: string, agent: AgentInfo): string {
   const id = randomId();
@@ -306,12 +317,21 @@ export function watchSessions(): () => void {
   return () => clearInterval(timer);
 }
 
-/** Sends a message to the terminal in which the session of a chat is open. */
+/** Sends a message to the terminal in which the session of a chat is open. It waits there while the agent works. */
 export async function typeInSession(chatId: string, text: string): Promise<void> {
   const chat = state.chats[chatId];
   if (!chat?.session) return;
-  await (await connectionTo(chat.computerId)).type(chat.agentId, chat.session.id, text);
+  const canQueue = state.computers.find(({ id }) => id === chat.computerId)?.canQueue;
+  await (await connectionTo(chat.computerId)).type(chat.agentId, chat.session.id, text, canQueue);
   followNow();
+}
+
+/** Takes back a message that waits for the terminal, or dismisses one that could not be delivered. */
+export async function unqueueInSession(chatId: string, messageId: string): Promise<void> {
+  const chat = state.chats[chatId];
+  if (!chat?.session) return;
+  await (await connectionTo(chat.computerId)).unqueue(chat.session.id, messageId);
+  updateChat(chatId, ({ session }) => ({ session: session && { ...session, queued: session.queued?.filter(({ id }) => id !== messageId) } }));
 }
 
 export async function interruptSession(chatId: string): Promise<void> {
@@ -344,7 +364,7 @@ async function followSession(chatId: string): Promise<void> {
       const { chat } = shown;
       const history = await (await connectionTo(chat.computerId)).history(chat.agentId, shown.session.id, known);
       known = history.updatedAt;
-      session = { state: history.state, canType: history.canType, error: undefined };
+      session = { state: history.state, canType: history.canType, queued: history.queued, error: undefined };
       const messages = history.messages?.map((item, index): Message => ({ ...item, id: `history-${index}`, status: 'done' }));
       update = messages ? { messages, updatedAt: history.updatedAt } : {};
     } catch (error) {
@@ -358,7 +378,7 @@ async function followSession(chatId: string): Promise<void> {
     }
     await new Promise<void>((resolve) => {
       followNow = resolve;
-      setTimeout(resolve, session.state === 'working' && session.canType ? FOLLOW_ACTIVE_MS : FOLLOW_MS);
+      setTimeout(resolve, (session.state === 'working' && session.canType) || session.queued?.length ? FOLLOW_ACTIVE_MS : FOLLOW_MS);
     });
   }
   following.delete(chatId);
@@ -406,15 +426,29 @@ export function setOpenChat(id: string | undefined): void {
   if (id) void followSession(id);
 }
 
-/** Stops the agent if it is working on this chat. */
+/** Stops the agent if it is working on this chat, and empties the queue. */
 export function stopChat(chatId: string): void {
   const chat = state.chats[chatId];
-  const last = chat?.messages.at(-1);
-  if (!chat || last?.status !== 'working') return;
-  const connected = live.get(last.id);
+  // From the back, so that none starts because the one before it has ended.
+  if (chat) for (const message of workingMessages(chat).reverse()) stopMessage(chatId, message.id);
+}
+
+/** Stops what the agent is working on. It then goes on with the next message in the queue. */
+export function stopCurrent(chatId: string): void {
+  const chat = state.chats[chatId];
+  const current = chat && workingMessages(chat)[0];
+  if (current) stopMessage(chatId, current.id);
+}
+
+/** Stops the work on one message, or takes it out of the queue. */
+export function stopMessage(chatId: string, messageId: string): void {
+  const chat = state.chats[chatId];
+  const message = findMessage(chatId, messageId);
+  if (!chat || message?.status !== 'working') return;
+  const connected = live.get(messageId);
   if (connected) connected.stop.abort();
-  else if (last.pending) {
-    const { pending } = last;
+  else if (message.pending) {
+    const { pending } = message;
     connectionTo(chat.computerId)
       .then((connection) => connection.cancel(pending))
       .then(checkProgress)
@@ -422,32 +456,62 @@ export function stopChat(chatId: string): void {
   }
 }
 
+/**
+ * By chat id: whether the computer got the last message. The next one is sent only then, because they
+ * could overtake each other, and because it may make no sense without the one before it.
+ */
+const received = new Map<string, Promise<boolean>>();
+
+/** If the agent is still working on earlier messages, the computer keeps this one until it is done. */
 export function sendMessage(chatId: string, text: string): void {
   const chat = state.chats[chatId];
   if (!chat) return;
+  const isQueued = workingMessages(chat).length > 0;
   const question: Message = { id: randomId(), role: 'user', text, tools: [], status: 'done' };
-  const answer: Message = { id: randomId(), role: 'agent', text: '', tools: [], status: 'working' };
+  const answer: Message = { id: randomId(), role: 'agent', text: '', tools: [], status: 'working', isQueued };
   const session = chat.session && { ...chat.session, isFollowing: false };
   updateChat(chatId, () => ({ updatedAt: Date.now(), messages: [...chat.messages, question, answer], session }));
 
   const { stop, detach } = { stop: new AbortController(), detach: new AbortController() };
+  // There is nothing to see live while it waits, and connections are scarce. Polling shows when it starts.
+  if (isQueued) detach.abort();
   live.set(answer.id, { chatId, stop, detach });
   void saveChat(chatId);
-  void settle(chatId, answer.id, async () =>
-    (await connectionTo(chat.computerId)).chat({
-      agentId: chat.agentId,
-      text,
-      conversationId: chat.conversationId,
-      sessionId: chat.conversationId ? undefined : chat.session?.id,
-      signal: stop.signal,
-      detach: detach.signal,
-      onSent: (pending) => {
-        updateMessage(chatId, answer.id, () => ({ pending }));
-        void saveChat(chatId);
-      },
-      onEvent: (event) => showEvent(chatId, answer.id, event),
-    }),
-  );
+
+  const previous = isQueued ? received.get(chatId) : undefined;
+  let setReceived = (_: boolean) => {};
+  received.set(chatId, new Promise((resolve) => (setReceived = resolve)));
+  void settle(chatId, answer.id, async () => {
+    try {
+      if ((await previous) === false) throw new Error('Not sent, because the message before it did not arrive.');
+      if (stop.signal.aborted) throw new StoppedError();
+      const connection = await connectionTo(chat.computerId);
+      const conversationId = state.chats[chatId]?.conversationId;
+      const result = await connection.chat({
+        agentId: chat.agentId,
+        text,
+        conversationId,
+        // The id of the chat will do. With it, this can be sent before the first reply.
+        newConversationId: conversationId ? undefined : chat.id,
+        sessionId: conversationId ? undefined : chat.session?.id,
+        signal: stop.signal,
+        detach: detach.signal,
+        onSent: (pending) => {
+          updateMessage(chatId, answer.id, () => ({ pending }));
+          void saveChat(chatId);
+        },
+        onReceived: () => setReceived(true),
+        onEvent: isQueued ? undefined : (event) => showEvent(chatId, answer.id, event),
+      });
+      setReceived(result.ok || !result.isKeyUnknown);
+      return result;
+    } catch (error) {
+      // Only the first call counts, so this is about messages that were not acknowledged. Those that the user stopped do
+      // not hold up the others.
+      setReceived(error instanceof StoppedError);
+      throw error;
+    }
+  });
 }
 
 function showEvent(chatId: string, messageId: string, event: BridgeEvent): void {
@@ -488,8 +552,9 @@ async function settle(chatId: string, messageId: string, run: () => Promise<Chat
   }
   live.delete(messageId);
   if (findMessage(chatId, messageId)?.status !== 'working') return;
-  updateMessage(chatId, messageId, () => ({ ...outcome, pending: undefined, approvals: undefined }));
+  updateMessage(chatId, messageId, () => ({ ...outcome, pending: undefined, approvals: undefined, isQueued: undefined }));
   updateChat(chatId, (chat) => ({ updatedAt: Date.now(), conversationId: conversationId ?? chat.conversationId }));
+  checkProgress(); // the next message in the queue starts now
   await saveChat(chatId);
 }
 
@@ -532,9 +597,10 @@ async function poll(computerId: string): Promise<void> {
   });
   for (;;) {
     const waiting = Object.values(state.chats).flatMap((chat) => {
-      const message = chat.messages.at(-1);
-      const detached = chat.computerId === computerId && message?.status === 'working' && !live.has(message.id) && !settling.has(message.id);
-      return detached && message.pending ? [{ chatId: chat.id, id: message.id, pending: message.pending }] : [];
+      if (chat.computerId !== computerId) return [];
+      return workingMessages(chat).flatMap(({ id, pending, isQueued }) =>
+        pending && !live.has(id) && !settling.has(id) ? [{ chatId: chat.id, id, pending, isQueued }] : [],
+      );
     });
     if (waiting.length === 0 || AppState.currentState === 'background') {
       polls.delete(computerId);
@@ -554,10 +620,10 @@ async function poll(computerId: string): Promise<void> {
             checkProgress();
           });
         } else {
-          const { text, tools } = progress;
+          const { text, tools, isQueued } = progress;
           const approvals = progress.approvals.filter((approval) => !answered.has(approval.id));
           updateMessage(chatId, id, (message) =>
-            message.status === 'working' ? { approvals, text: text ?? message.text, tools: tools ?? message.tools } : {},
+            message.status === 'working' ? { approvals, isQueued, text: text ?? message.text, tools: tools ?? message.tools } : {},
           );
         }
       }
@@ -567,7 +633,7 @@ async function poll(computerId: string): Promise<void> {
     if (!again) {
       await new Promise<void>((resolve) => {
         wake = resolve;
-        setTimeout(resolve, open ? OPEN_CHAT_POLL_MS : BACKGROUND_POLL_MS);
+        setTimeout(resolve, open && !open.isQueued ? OPEN_CHAT_POLL_MS : BACKGROUND_POLL_MS);
       });
     }
   }

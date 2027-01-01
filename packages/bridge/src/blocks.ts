@@ -12,7 +12,7 @@ import type { BridgeServer } from './server.ts';
 import type { Config } from './store.ts';
 import { findOnWindows, isWindows, killOnWindows, npxOnWindows, windowsCommandLine } from './windows.ts';
 
-// High, because chats that wait for an approval occupy a slot, and so does the answer.
+// High, because chats that wait for an approval or in a queue occupy a slot, and so does the answer.
 const CONCURRENCY = 32;
 
 /** Visible to Blocks, so it says nothing about the computer or its agents. */
@@ -226,10 +226,8 @@ export async function connect(config: Config, server: BridgeServer): Promise<() 
       const signal = ctx?.cancelSignal ?? new AbortController().signal;
       const stream = ctx?.hasStream ? await ctx.createStream({ maxLatencyMs: 50 }) : undefined;
       try {
-        const handling = server.handle(text, signal, (event) => stream?.write(event));
-        // Tells the phone that the computer is online. By now, `progress` knows about the request too.
-        ctx?.reportStatus(RECEIVED);
-        const chunks = await handling;
+        // The status tells the phone that the computer is online and has the request.
+        const chunks = await server.handle(text, signal, (event) => stream?.write(event), () => ctx?.reportStatus(RECEIVED));
         return { artifacts: chunks.map((data) => ({ data, mimeType: 'text/plain', outputId: 'result' })) };
       } finally {
         await stream?.end();

@@ -181,7 +181,7 @@ test('failures reach the phone with the conversation id', async () => {
   assert.match((missing.result as { error: string }).error, /no longer set up/);
 });
 
-test('stopping kills the agent; a busy conversation refuses a second message', async () => {
+test('stopping kills the agent, and the next message in the queue runs', async () => {
   const { call } = setup();
   const pidFile = join(root, 'pid');
   const controller = new AbortController();
@@ -189,11 +189,60 @@ test('stopping kills the agent; a busy conversation refuses a second message', a
   const { conversationId } = first;
   const running = call({ op: 'chat', agentId: 'echo', text: `hang ${pidFile}`, conversationId }, { signal: controller.signal });
   while (!existsSync(pidFile) || !readFileSync(pidFile, 'utf8')) await sleep(20);
-  const second = await call({ op: 'chat', agentId: 'echo', text: 'x', conversationId });
-  assert.match((second.result as { error: string }).error, /still working/);
+  const second = call({ op: 'chat', agentId: 'echo', text: 'x', conversationId });
+  await sleep(300);
   controller.abort();
   assert.deepEqual((await running).result, { ok: false, error: 'Stopped.' });
   assert.throws(() => process.kill(Number(readFileSync(pidFile, 'utf8')), 0), /ESRCH/);
+  assert.equal(((await second).result as Chat).text, 'echo: x');
+});
+
+test('messages of a chat wait for each other, also before the first reply, and can be taken back', async () => {
+  const { store, server, device, seal, call } = setup();
+  const newConversationId = randomId();
+  const pidFile = join(root, 'pid-queue');
+  const done: string[] = [];
+  const send = async (text: string, signal = never) => {
+    const { envelope, requestId, opener } = await seal({ op: 'chat', agentId: 'echo', text, newConversationId });
+    let isAccepted = false;
+    const reply = server.handle(envelope, signal, () => {}, () => (isAccepted = true)).then((chunks) => {
+      done.push(text);
+      return opener.finish(chunks).result;
+    });
+    assert.ok(isAccepted, 'the order is settled once the phone hears that the message arrived');
+    return { requestId, reply };
+  };
+  const [stop, takeBack] = [new AbortController(), new AbortController()];
+  const first = await send(`hang ${pidFile}`, stop.signal);
+  const second = await send('two', takeBack.signal);
+  const third = await send('env');
+  const fourth = await send('four');
+  while (!existsSync(pidFile) || !readFileSync(pidFile, 'utf8')) await sleep(20);
+  const { result } = await call({ op: 'progress', requestIds: [first, second, third].map(({ requestId }) => requestId) });
+  assert.ok(result.ok && result.op === 'progress');
+  assert.deepEqual(result.running.map(({ isQueued }) => isQueued), [undefined, true, true]);
+
+  // Leaving the queue does not let the later ones pass the one that runs.
+  takeBack.abort();
+  assert.deepEqual(await second.reply, { ok: false, error: 'Stopped.' });
+  await sleep(200);
+  assert.deepEqual(done, ['two']);
+  stop.abort();
+  await first.reply;
+  const env = JSON.parse(((await third.reply) as Chat).text);
+  assert.equal(env.isNew, '0', 'it continues the conversation that the first message started');
+  assert.equal(((await fourth.reply) as Chat).conversationId, newConversationId);
+  assert.deepEqual(done.slice(2), ['env', 'four']);
+
+  // A revoked phone does not run what it left in the queue.
+  rmSync(pidFile);
+  const again = new AbortController();
+  const running = await send(`hang ${pidFile}`, again.signal);
+  const late = await send('late');
+  store.removeDevice(device.id);
+  again.abort();
+  await running.reply;
+  assert.match(JSON.stringify(await late.reply), /not paired/);
 });
 
 async function runAdapter(agent: Partial<AgentConfig> & Pick<AgentConfig, 'type'>, text: string, session?: string) {
@@ -406,9 +455,47 @@ test('sessions from this computer: found, readable, and continued without distur
     const busy = process.env.FAKE_CLAUDE_RUNNING;
     process.env.FAKE_CLAUDE_RUNNING = JSON.stringify([{ sessionId: open, status: 'idle' }]);
     assert.deepEqual(await type('Hi\nthere'), { ok: true, op: 'type' });
-    clearInterval(plugin);
     assert.equal(received.text, 'Hi\nthere');
     assert.ok(received.until > Date.now());
+
+    // Queued: waits while the agent works, in order, and can be taken back.
+    const queue = async (text: string) => (await call({ op: 'type', agentId: 'site', sessionId: open, text, queue: true })).result;
+    const queued = async () => (await history('site', open)).queued;
+    const become = (status: string) => (process.env.FAKE_CLAUDE_RUNNING = JSON.stringify([{ sessionId: open, status }]));
+    const until = async (isTrue: () => boolean | Promise<boolean>) => {
+      for (let i = 0; i < 100; i++) if (await isTrue()) return;
+        else await sleep(100);
+      assert.fail('took too long');
+    };
+    become('waiting');
+    for (const text of ['one', 'two', 'three']) assert.deepEqual(await queue(text), { ok: true, op: 'type' });
+    const before = (await queued())!;
+    assert.deepEqual(before.map(({ text }) => text), ['one', 'two', 'three']);
+    assert.ok((await call({ op: 'unqueue', sessionId: open, messageId: before[1]!.id })).result.ok);
+    assert.equal(received.text, 'Hi\nthere', 'nothing is typed while it asks for permission');
+    become('idle');
+    await until(() => received.text === 'one');
+    become('busy');
+    await until(async () => (await queued())?.length === 1);
+    await sleep(2500);
+    assert.equal(received.text, 'one', 'the next one waits until the agent is done');
+    become('idle');
+    await until(() => received.text === 'three');
+    become('busy');
+    await until(async () => (await queued()) === undefined);
+    clearInterval(plugin);
+
+    // What could not be delivered stays visible, until the phone removes it.
+    assert.ok((await queue('undelivered')).ok);
+    rmSync(join(inbox, `${open}.open`));
+    await until(async () => (await queued())?.[0]?.error !== undefined);
+    const [failed] = (await queued())!;
+    assert.match(failed!.error!, /no longer open/);
+    assert.ok((await call({ op: 'unqueue', sessionId: open, messageId: failed!.id })).result.ok);
+    assert.equal(await queued(), undefined);
+    writeFileSync(join(inbox, `${open}.open`), '');
+    become('idle');
+
     // Nobody takes it: it must not arrive later.
     const lost = await type('lost');
     assert.equal(lost.ok, false);
