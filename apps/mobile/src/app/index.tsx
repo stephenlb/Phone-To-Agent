@@ -206,7 +206,7 @@ function OnlineStatus({ online }: { online: boolean | undefined }) {
 
 const styles = StyleSheet.create({
   welcome: { ...column, maxWidth: 480, flexGrow: 1, justifyContent: 'center', padding: 24, gap: 16 },
-  logo: { width: 96, height: 96, borderRadius: 24, alignSelf: 'center' },
+  logo: { width: 96, height: 96, alignSelf: 'center' },
   welcomeTitle: { fontSize: 26, fontWeight: '700', textAlign: 'center' },
   centered: { textAlign: 'center' },
   text: { fontSize: 16, lineHeight: 23 },

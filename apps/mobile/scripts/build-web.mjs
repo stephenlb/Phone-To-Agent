@@ -48,7 +48,7 @@ const head = `<head>
 <meta name="theme-color" content="${dark}" media="(prefers-color-scheme: dark)">
 <style>html, body { background: ${light} } @media (prefers-color-scheme: dark) { html, body { background: ${dark} } }</style>
 <link rel="manifest" href="${base}manifest.json">
-<link rel="apple-touch-icon" href="${base}icon.png">`;
+<link rel="apple-touch-icon" href="${base}icon-ios.png">`;
 if (!html.includes('<head>')) throw new Error('Unexpected index.html');
 writeFileSync(page, html.replace('<head>', head));
 copyFileSync(page, join(out, '404.html')); // GitHub Pages serves this for the app's other addresses
@@ -70,7 +70,7 @@ const manifest = {
   ],
 };
 writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2));
-for (const name of ['icon.png', 'icon-maskable.png']) copyFileSync(join(app, 'assets', name), join(out, name));
+for (const name of ['icon.png', 'icon-ios.png', 'icon-maskable.png']) copyFileSync(join(app, 'assets', name), join(out, name));
 // For browsers that cannot scan QR codes themselves, such as Safari. See src/lib/scanner.web.ts.
 copyFileSync(join(root, 'node_modules', 'zxing-wasm', 'dist', 'reader', 'zxing_reader.wasm'), join(out, 'zxing_reader.wasm'));
 // Browser code from the Blocks SDK is part of the bundle; its license has to come with it.
