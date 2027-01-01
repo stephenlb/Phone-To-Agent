@@ -18,17 +18,19 @@ function customIcon(name: string) {
   return { symbol: ([...name.trim()][0] ?? '?').toUpperCase(), color: customColors[sum % customColors.length]! };
 }
 
-export function AgentIcon({ type, name }: { type?: string; name: string }) {
+export function AgentIcon({ type, name, large }: { type?: string; name: string; large?: boolean }) {
   const { symbol, color } = (type && icons[type]) || customIcon(name);
   return (
-    <View aria-hidden style={[styles.icon, { backgroundColor: color }]}>
-      <Text allowFontScaling={false} style={[styles.symbol, symbol.length > 1 && styles.small]}>{symbol}</Text>
+    <View aria-hidden style={[styles.icon, large && styles.largeIcon, { backgroundColor: color }]}>
+      <Text allowFontScaling={false} style={[styles.symbol, symbol.length > 1 && styles.small, large && styles.largeSymbol]}>{symbol}</Text>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  icon: { width: 40, height: 40, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  icon: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   symbol: { color: '#ffffff', fontSize: 20, fontWeight: '700' },
   small: { fontSize: 15 },
+  largeIcon: { width: 72, height: 72, borderRadius: 22 },
+  largeSymbol: { fontSize: 30 },
 });

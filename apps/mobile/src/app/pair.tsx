@@ -8,7 +8,7 @@ import { decodePairingCode } from '@phone-to-agent/protocol';
 import { forgetLinkedCode, getLinkedCode } from '../lib/pairing-link';
 import '../lib/scanner';
 import { pairComputer } from '../lib/store';
-import { useTheme } from '../lib/theme';
+import { column, useTheme } from '../lib/theme';
 
 export default function Pair() {
   const theme = useTheme();
@@ -58,9 +58,9 @@ export default function Pair() {
   return (
     <KeyboardAvoidingView behavior="padding" style={[styles.screen, { paddingBottom: insets.bottom + 16 }]}>
       <Text style={[styles.text, { color: theme.muted }]}>Ask the agent on your computer to pair a phone, or run "phone-to-agent pair" there. Then scan the code.</Text>
-      <View style={[styles.camera, { backgroundColor: theme.card }]}>
+      <View style={[styles.camera, { backgroundColor: theme.card, borderColor: theme.border }]}>
         {busy ? (
-          <ActivityIndicator size="large" color={theme.accent} />
+          <ActivityIndicator size="large" color={theme.link} />
         ) : permission?.granted ? (
           <CameraView
             style={StyleSheet.absoluteFill}
@@ -81,9 +81,9 @@ export default function Pair() {
         autoCapitalize="none"
         autoCorrect={false}
         secureTextEntry
-        style={[styles.input, { color: theme.text, borderColor: theme.border }]}
+        style={[styles.input, { color: theme.text, backgroundColor: theme.card, borderColor: theme.border }]}
       />
-      <Button title="Pair" busy={busy} disabled={!code.trim()} onPress={() => void pair(code)} />
+      {code.trim() !== '' && <Button title="Pair" busy={busy} onPress={() => void pair(code)} />}
     </KeyboardAvoidingView>
   );
 }
@@ -97,11 +97,11 @@ function nameIn(code: string): string {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, padding: 20, gap: 16 },
-  linked: { flex: 1, padding: 32, gap: 16, justifyContent: 'center' },
+  screen: { ...column, flex: 1, padding: 20, gap: 16 },
+  linked: { ...column, flex: 1, padding: 32, gap: 16, justifyContent: 'center' },
   title: { fontSize: 24, fontWeight: '700', textAlign: 'center' },
   centered: { textAlign: 'center' },
   text: { fontSize: 16, lineHeight: 23 },
-  camera: { flex: 1, borderRadius: 16, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
-  input: { borderWidth: 1, borderRadius: 12, minHeight: 48, paddingHorizontal: 14, fontSize: 16 },
+  camera: { flex: 1, borderWidth: 1, borderRadius: 24, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
+  input: { borderWidth: 1, borderRadius: 14, minHeight: 50, paddingHorizontal: 14, fontSize: 16 },
 });

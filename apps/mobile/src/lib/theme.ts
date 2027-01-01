@@ -1,29 +1,39 @@
 import { useColorScheme } from 'react-native';
 
+// The colors of blocks.ai, in its light and dark themes.
 const light = {
-  background: '#ffffff',
-  card: '#f2f3f5',
-  text: '#15171a',
-  muted: '#62676f',
-  border: '#dcdfe4',
-  accent: '#0a66d8',
+  background: '#f6f6f8',
+  card: '#ffffff',
+  /** On top of a card: pressed rows, quiet buttons, and code. */
+  raised: '#eceef2',
+  text: '#121117',
+  muted: '#5c5a66',
+  border: '#e4e3ea',
+  accent: '#7448e0',
   onAccent: '#ffffff',
-  danger: '#c02626',
-  attention: '#a35a00',
-  online: '#1f8a4c',
+  /** The accent for text, which needs more contrast in the dark. */
+  link: '#7448e0',
+  danger: '#c12f31',
+  attention: '#8a5600',
+  online: '#148f47',
 };
 
 const dark: typeof light = {
-  background: '#0e1013',
-  card: '#1b1e23',
-  text: '#eceef1',
-  muted: '#9aa1ab',
-  border: '#2c3038',
-  accent: '#3b8cf5',
+  background: '#0d0c11',
+  card: '#14131a',
+  raised: '#25232c',
+  text: '#efeef3',
+  muted: '#a3a0ae',
+  border: '#25232c',
+  accent: '#7448e0',
   onAccent: '#ffffff',
-  danger: '#ff7070',
-  attention: '#f0a030',
-  online: '#4cc27d',
+  link: '#a587f7',
+  danger: '#f06a5c',
+  attention: '#ffbf6e',
+  online: '#4ade80',
 };
 
 export const useTheme = () => (useColorScheme() === 'dark' ? dark : light);
+
+/** Keeps lines readable on tablets and computers. */
+export const column = { width: '100%', maxWidth: 720, alignSelf: 'center' } as const;

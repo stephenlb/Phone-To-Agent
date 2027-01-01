@@ -21,9 +21,9 @@ export function ApprovalCard({ chatId, messageId, approval }: { chatId: string; 
   };
 
   return (
-    <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.accent }]}>
+    <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.attention }]}>
       <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>Allow {approval.tool}?</Text>
-      <ScrollView nestedScrollEnabled style={styles.detail}>
+      <ScrollView nestedScrollEnabled style={[styles.detail, { backgroundColor: theme.background }]}>
         <Text selectable style={[styles.code, { color: theme.text }]}>{approval.detail}</Text>
       </ScrollView>
       <View style={styles.buttons}>
@@ -39,10 +39,10 @@ export function ApprovalCard({ chatId, messageId, approval }: { chatId: string; 
 }
 
 const styles = StyleSheet.create({
-  card: { borderWidth: 1, borderRadius: 14, padding: 14, gap: 12 },
+  card: { borderWidth: 1, borderRadius: 18, padding: 14, gap: 12 },
   title: { fontSize: 16, fontWeight: '600' },
-  detail: { maxHeight: 260, flexGrow: 0 },
-  code: { fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }), fontSize: 13, lineHeight: 19 },
+  detail: { maxHeight: 260, flexGrow: 0, borderRadius: 10 },
+  code: { fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }), fontSize: 13, lineHeight: 19, padding: 12 },
   buttons: { flexDirection: 'row', gap: 10 },
   button: { flex: 1 },
 });

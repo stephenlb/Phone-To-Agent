@@ -38,8 +38,8 @@ const html = readFileSync(page, 'utf8');
 const { expo } = JSON.parse(readFileSync(join(app, 'app.json'), 'utf8'));
 const base = `${expo.experiments.baseUrl}/`;
 // The same as "background" in src/lib/theme.ts. Android also colors its bars at the top and bottom with it.
-const light = '#ffffff';
-const dark = '#0e1013';
+const light = '#f6f6f8';
+const dark = '#0d0c11';
 const head = `<head>
 <meta http-equiv="Content-Security-Policy" content="${policy}">
 <meta name="referrer" content="no-referrer">
@@ -62,12 +62,15 @@ const manifest = {
   scope: base,
   display: 'standalone',
   // It cannot follow the theme. The page does, once it is open.
-  background_color: dark,
-  theme_color: dark,
-  icons: [{ src: `${base}icon.png`, sizes: '1024x1024', type: 'image/png' }],
+  background_color: light,
+  theme_color: light,
+  icons: [
+    { src: `${base}icon.png`, sizes: '1024x1024', type: 'image/png' },
+    { src: `${base}icon-maskable.png`, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+  ],
 };
 writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2));
-copyFileSync(join(app, 'assets', 'icon.png'), join(out, 'icon.png'));
+for (const name of ['icon.png', 'icon-maskable.png']) copyFileSync(join(app, 'assets', name), join(out, name));
 // For browsers that cannot scan QR codes themselves, such as Safari. See src/lib/scanner.web.ts.
 copyFileSync(join(root, 'node_modules', 'zxing-wasm', 'dist', 'reader', 'zxing_reader.wasm'), join(out, 'zxing_reader.wasm'));
 // Browser code from the Blocks SDK is part of the bundle; its license has to come with it.

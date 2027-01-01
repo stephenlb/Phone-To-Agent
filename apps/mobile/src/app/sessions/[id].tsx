@@ -1,11 +1,12 @@
 import type { SessionInfo } from '@phone-to-agent/protocol';
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Group } from '../../components/group';
 import { SessionRow } from '../../components/session-row';
 import { listSessions, useStore } from '../../lib/store';
-import { useTheme } from '../../lib/theme';
+import { column, useTheme } from '../../lib/theme';
 
 /** Sessions that were started on the computer, to follow and continue here. */
 export default function Sessions() {
@@ -36,12 +37,11 @@ export default function Sessions() {
 
   const list = (title: string, items: SessionInfo[]) =>
     items.length > 0 && (
-      <View style={styles.section}>
-        <Text style={[styles.sectionTitle, { color: theme.muted }]}>{title}</Text>
+      <Group title={title}>
         {items.map((session) => (
           <SessionRow key={session.id} computerId={id} agents={computer?.agents ?? []} session={session} />
         ))}
-      </View>
+      </Group>
     );
 
   return (
@@ -61,8 +61,6 @@ export default function Sessions() {
 }
 
 const styles = StyleSheet.create({
-  list: { padding: 16, gap: 28 },
-  section: { gap: 8 },
-  sectionTitle: { fontSize: 14, fontWeight: '600' },
+  list: { ...column, padding: 16, gap: 28 },
   text: { fontSize: 16, lineHeight: 23 },
 });

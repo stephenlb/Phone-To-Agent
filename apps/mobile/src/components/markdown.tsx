@@ -12,13 +12,13 @@ function inline(text: string, theme: Theme): ReactNode[] {
   return text.split(INLINE).map((part, index) => {
     if (index % 2 === 0) return <Fragment key={index}>{part}</Fragment>;
     if (part.startsWith('`')) {
-      return <Text key={index} style={[styles.code, { backgroundColor: theme.card }]}>{part.slice(1, -1)}</Text>;
+      return <Text key={index} style={[styles.code, { backgroundColor: theme.raised }]}>{part.slice(1, -1)}</Text>;
     }
     if (part.startsWith('**')) return <Text key={index} style={styles.bold}>{part.slice(2, -2)}</Text>;
     const link = /^\[(.+)\]\((.+)\)$/.exec(part);
     const url = link?.[2] ?? part;
     return (
-      <Text key={index} accessibilityRole="link" style={{ color: theme.accent }} onPress={() => void Linking.openURL(url)}>
+      <Text key={index} accessibilityRole="link" style={{ color: theme.link }} onPress={() => void Linking.openURL(url)}>
         {link?.[1] ?? part}
       </Text>
     );
@@ -36,7 +36,7 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
         if (!body) return null;
         if (index % 2 === 1) {
           return (
-            <ScrollView key={index} horizontal style={[styles.fence, { backgroundColor: theme.card }]}>
+            <ScrollView key={index} horizontal style={[styles.fence, { backgroundColor: theme.raised }]}>
               <Text selectable style={[styles.fenceText, { color: theme.text }]}>{body}</Text>
             </ScrollView>
           );
@@ -49,7 +49,7 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
               return (
                 <Fragment key={lineIndex}>
                   {lineIndex > 0 && '\n'}
-                  {heading ? <Text style={styles.bold}>{content}</Text> : content}
+                  {heading ? <Text style={styles.heading}>{content}</Text> : content}
                 </Fragment>
               );
             })}
@@ -61,10 +61,11 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
 });
 
 const styles = StyleSheet.create({
-  blocks: { gap: 10 },
-  text: { fontSize: 16, lineHeight: 23 },
+  blocks: { gap: 12 },
+  text: { fontSize: 16, lineHeight: 24 },
   bold: { fontWeight: '600' },
+  heading: { fontSize: 18, fontWeight: '700' },
   code: { fontFamily: mono, fontSize: 14 },
-  fence: { borderRadius: 8, flexGrow: 0 },
+  fence: { borderRadius: 12, flexGrow: 0 },
   fenceText: { fontFamily: mono, fontSize: 13, lineHeight: 19, padding: 12 },
 });

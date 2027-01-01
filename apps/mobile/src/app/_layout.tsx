@@ -25,8 +25,8 @@ export default function Layout() {
       <Stack
         screenOptions={{
           headerStyle: { backgroundColor: theme.background },
-          headerTintColor: theme.accent,
-          headerTitleStyle: { color: theme.text },
+          headerTintColor: theme.link,
+          headerTitleStyle: { color: theme.text, fontWeight: '700' },
           headerShadowVisible: false,
           contentStyle: { backgroundColor: theme.background },
         }}
