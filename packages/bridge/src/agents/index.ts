@@ -4,7 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { BridgeEvent } from '@phone-to-agent/protocol';
 import { listLoaded, runInCodex } from '../codex-link.ts';
 import { describeApproval } from './approval.ts';
-import { type AgentInput, jsonLines, runProcess } from './process.ts';
+import { type AgentInput, jsonLines, type RunOptions, runProcess } from './process.ts';
 import { runTerminalAgent } from './terminal.ts';
 
 export type AgentType = 'claude' | 'codex' | 'opencode' | 'pi' | 'omp' | 'freebuff' | 'custom';
@@ -85,6 +85,23 @@ export function describeInput(input: unknown): string | undefined {
   return undefined;
 }
 
+/** Runs the agent's command to its end. `lines` gets what it prints. */
+async function runCommand(
+  agent: AgentConfig,
+  turn: Turn,
+  reply: Reply,
+  args: string[],
+  lines: ReturnType<typeof jsonLines>,
+  options?: Pick<RunOptions, 'onStart' | 'env'>,
+): Promise<{ command: string; stderr: string }> {
+  const command = agent.command ?? agent.type;
+  const { code, stderr } = await runProcess({ command, args, cwd: agent.cwd, stdin: turn.text, signal: turn.signal, onOutput: lines.push, ...options });
+  lines.end();
+  if (reply.error) throw new Error(reply.error);
+  if (code !== 0) throw new Error(stderr || `${command} exited with code ${code}.`);
+  return { command, stderr };
+}
+
 async function runJsonAgent(
   agent: AgentConfig,
   turn: Turn,
@@ -93,20 +110,7 @@ async function runJsonAgent(
   onRecord: (record: any) => void,
   onStart?: (input: AgentInput) => void,
 ): Promise<string> {
-  const lines = jsonLines(onRecord);
-  const command = agent.command ?? agent.type;
-  const { code, stderr } = await runProcess({
-    command,
-    args,
-    cwd: agent.cwd,
-    stdin: turn.text,
-    onStart,
-    signal: turn.signal,
-    onOutput: lines.push,
-  });
-  lines.end();
-  if (reply.error) throw new Error(reply.error);
-  if (code !== 0) throw new Error(stderr || `${command} exited with code ${code}.`);
+  const { command, stderr } = await runCommand(agent, turn, reply, args, jsonLines(onRecord), { onStart });
   if (!reply.text) throw new Error(`${command} finished without a reply.${stderr ? `\n${stderr}` : ''}`);
   return reply.text;
 }
@@ -185,6 +189,18 @@ const claude: Adapter = (agent, turn) => {
   });
 };
 
+/** Reports the tools that Codex uses. Its server says "item/started" and "webSearch", and `codex exec` "item.started" and "web_search". */
+function codexTool(reply: Reply, event: string, item: any): void {
+  const type = item?.type?.replaceAll('_', '').toLowerCase();
+  if (/^item.started$/.test(event)) {
+    if (type === 'commandexecution') reply.tool('shell', item.command);
+    else if (type === 'mcptoolcall') reply.tool(`${item.server}.${item.tool}`);
+  } else if (/^item.completed$/.test(event)) {
+    if (type === 'websearch') reply.tool('web search', item.query);
+    else if (type === 'filechange') reply.tool('edit', item.changes?.map((change: any) => change.path).join(', '));
+  }
+}
+
 /** Runs the turn in a session that is open on the computer, so that it shows up there too. */
 async function codexWindow(session: string, turn: Turn): Promise<string> {
   const reply = new Reply(turn);
@@ -198,14 +214,10 @@ async function codexWindow(session: string, turn: Turn): Promise<string> {
     } else if (method === 'item/completed' && item.type === 'agentMessage') {
       if (!isStreamed) reply.paragraph(item.text);
       isStreamed = false;
-    } else if (method === 'item/started' && item.type === 'commandExecution') reply.tool('shell', item.command);
-    else if (method === 'item/started' && item.type === 'mcpToolCall') reply.tool(`${item.server}.${item.tool}`);
-    else if (method === 'item/completed' && item.type === 'webSearch') reply.tool('web search', item.query);
-    else if (method === 'item/completed' && item.type === 'fileChange') {
-      reply.tool('edit', item.changes?.map((change: any) => change.path).join(', '));
     } else if (method.endsWith('/requestApproval')) reply.tool('Asks for permission on the computer');
     else if (method === 'turn/completed' && ended.status === 'failed') reply.error = ended.error?.message ?? 'Codex failed.';
     else if (method === 'turn/completed' && ended.status === 'interrupted') reply.error = 'Stopped on the computer.';
+    else codexTool(reply, method, item);
   });
   if (reply.error) throw new Error(reply.error);
   if (!reply.text) throw new Error('Codex finished without a reply.');
@@ -232,12 +244,8 @@ const codex: Adapter = async (agent, turn) => {
     const item = record.item;
     if (record.type === 'thread.started') turn.onSession(record.thread_id);
     else if (record.type === 'item.completed' && item?.type === 'agent_message') reply.paragraph(item.text);
-    else if (record.type === 'item.started' && item?.type === 'command_execution') reply.tool('shell', item.command);
-    else if (record.type === 'item.started' && item?.type === 'mcp_tool_call') reply.tool(`${item.server}.${item.tool}`);
-    else if (record.type === 'item.completed' && item?.type === 'web_search') reply.tool('web search', item.query);
-    else if (record.type === 'item.completed' && item?.type === 'file_change') {
-      reply.tool('edit', item.changes?.map((change: any) => change.path).join(', '));
-    } else if (record.type === 'turn.failed') reply.error = record.error?.message ?? 'Codex failed.';
+    else if (record.type === 'turn.failed') reply.error = record.error?.message ?? 'Codex failed.';
+    else codexTool(reply, record.type, item);
   });
 };
 
@@ -280,29 +288,16 @@ const custom: Adapter = async (agent, turn) => {
   const reply = new Reply(turn);
   const session = turn.session ?? randomUUID();
   turn.onSession(session);
-  let output = (text: string) => reply.append(text);
-  let end = () => {};
-  if (agent.output === 'jsonl') {
-    const lines = jsonLines((record) => {
-      if (record.type === 'text') reply.append(String(record.text ?? ''));
-      else if (record.type === 'tool') reply.tool(String(record.name ?? 'tool'), record.detail);
-      else if (record.type === 'error') reply.error = String(record.message ?? 'The agent failed.');
-    });
-    output = lines.push;
-    end = lines.end;
-  }
-  const { code, stderr } = await runProcess({
-    command: agent.command,
-    args: agent.args ?? [],
-    cwd: agent.cwd,
-    stdin: turn.text,
-    signal: turn.signal,
-    env: { P2A_CONVERSATION_ID: session, P2A_NEW_CONVERSATION: turn.session ? '0' : '1' },
-    onOutput: output,
-  });
-  end();
-  if (reply.error) throw new Error(reply.error);
-  if (code !== 0) throw new Error(stderr || `${agent.command} exited with code ${code}.`);
+  const lines =
+    agent.output === 'jsonl'
+      ? jsonLines((record) => {
+          if (record.type === 'text') reply.append(String(record.text ?? ''));
+          else if (record.type === 'tool') reply.tool(String(record.name ?? 'tool'), record.detail);
+          else if (record.type === 'error') reply.error = String(record.message ?? 'The agent failed.');
+        })
+      : { push: (text: string) => reply.append(text), end: () => {} };
+  const env = { P2A_CONVERSATION_ID: session, P2A_NEW_CONVERSATION: turn.session ? '0' : '1' };
+  await runCommand(agent, turn, reply, agent.args ?? [], lines, { env });
   return reply.text;
 };
 

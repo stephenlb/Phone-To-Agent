@@ -1,16 +1,18 @@
 /** Connects the bridge to Blocks: registration and the task loop. */
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { AgentCard, AgentInstanceHandle } from '@blocks-network/sdk';
 import { RECEIVED } from '@phone-to-agent/protocol';
+import { isInstalled } from './agents/detect.ts';
+import { commandLine } from './agents/process.ts';
 import { chooseInBrowser } from './pairing-page.ts';
 import type { BridgeServer } from './server.ts';
 import type { Config } from './store.ts';
-import { findOnWindows, isWindows, killOnWindows, npxOnWindows, windowsCommandLine } from './windows.ts';
+import { isWindows, killOnWindows, npxOnWindows } from './windows.ts';
 
 // High, because chats that wait for an approval or in a queue occupy a slot, and so does the answer.
 const CONCURRENCY = 32;
@@ -36,34 +38,22 @@ function agentCard(agentName: string): AgentCard {
   };
 }
 
-type SpawnOptions = Parameters<typeof spawnSync>[2];
-
-const blocksOnWindows = (args: string[]) =>
-  findOnWindows('blocks')
-    ? windowsCommandLine('blocks', args)
-    : { command: process.execPath, args: [npxOnWindows(), '--yes', '@blocks-network/cli', ...args] };
-
-function blocksLogin(args: string[]) {
-  if (isWindows) return blocksOnWindows(args);
-  const isInstalled = !spawnSync('blocks', ['--version']).error;
-  return isInstalled ? { command: 'blocks', args } : { command: 'npx', args: ['--yes', '@blocks-network/cli', ...args] };
+/** The command line of the Blocks CLI, through npx if it is not installed. */
+function blocksCommand(args: string[]) {
+  if (isInstalled('blocks')) return commandLine('blocks', args);
+  const viaNpx = ['--yes', '@blocks-network/cli', ...args];
+  return isWindows ? { command: process.execPath, args: [npxOnWindows(), ...viaNpx] } : { command: 'npx', args: viaNpx };
 }
 
-/** Runs the Blocks CLI, through npx if it is not installed. */
-function blocks(args: string[], options: SpawnOptions) {
-  if (isWindows) {
-    const line = blocksOnWindows(args);
-    return spawnSync(line.command, line.args, { ...options, windowsHide: true });
-  }
-  const result = spawnSync('blocks', args, options);
-  if ((result.error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') return result;
-  return spawnSync('npx', ['--yes', '@blocks-network/cli', ...args], options);
+function blocks(args: string[], options: Parameters<typeof spawnSync>[2]) {
+  const line = blocksCommand(args);
+  return spawnSync(line.command, line.args, { ...options, windowsHide: true });
 }
 
-function withTemporaryFolder<T>(use: (dir: string) => T): T {
+async function withTemporaryFolder<T>(use: (dir: string) => T | Promise<T>): Promise<T> {
   const dir = mkdtempSync(join(tmpdir(), 'phone-to-agent-'));
   try {
-    return use(dir);
+    return await use(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -76,27 +66,19 @@ function withTemporaryFolder<T>(use: (dir: string) => T): T {
 export type SignInMode = 'browser' | 'terminal';
 
 /** Signs in to Blocks in the browser and returns a new API key. */
-export async function signIn(mode: SignInMode): Promise<string> {
-  const dir = mkdtempSync(join(tmpdir(), 'phone-to-agent-'));
-  try {
+export function signIn(mode: SignInMode): Promise<string> {
+  return withTemporaryFolder(async (dir) => {
     // Signing in changes the active profile of the Blocks CLI. Put it back afterwards.
     const profiles = blocks(['profile', 'list'], { encoding: 'utf8' });
     const active = /^\* (\S+)/m.exec(String(profiles.stdout))?.[1];
     const args = ['login', '--network', '--profile', 'phone-to-agent', '--write-env', '--dir', dir];
     const isDone = await signInWithAnswers(args, mode);
     if (active) blocks(['profile', 'use', active], { stdio: 'ignore' });
-    let env = '';
-    try {
-      env = readFileSync(join(dir, '.env'), 'utf8');
-    } catch {
-      // No file: signing in did not finish.
-    }
-    const apiKey = /^BLOCKS_API_KEY=["']?(bk_\w+)/m.exec(env)?.[1];
+    const file = join(dir, '.env'); // missing if signing in did not finish
+    const apiKey = existsSync(file) && /^BLOCKS_API_KEY=["']?(bk_\w+)/m.exec(readFileSync(file, 'utf8'))?.[1];
     if (!isDone || !apiKey) throw new Error('Signing in to Blocks did not finish. Run the same command to try again.');
     return apiKey;
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  });
 }
 
 /** The organizations in the question of the Blocks CLI, once it is complete. */
@@ -107,7 +89,7 @@ export function parseOrganizations(output: string): { number: string; name: stri
 }
 
 async function signInWithAnswers(args: string[], mode: SignInMode): Promise<boolean> {
-  const line = blocksLogin(args);
+  const line = blocksCommand(args);
   const login = spawn(line.command, line.args, { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
   const controller = new AbortController();
   const { signal } = controller;
@@ -167,7 +149,7 @@ B. Otherwise, sign in here:
 }
 
 /** Removes the bridge from the user's Blocks account. */
-export function unregisterAgent(agentName: string, apiKey: string): boolean {
+export function unregisterAgent(agentName: string, apiKey: string): Promise<boolean> {
   return withTemporaryFolder((cwd) => {
     const args = ['unregister', agentName, '--yes', '--api-key-stdin'];
     return blocks(args, { cwd, input: `${apiKey}\n`, encoding: 'utf8' }).status === 0;
@@ -175,8 +157,8 @@ export function unregisterAgent(agentName: string, apiKey: string): boolean {
 }
 
 /** Registers the bridge as a private, free agent. */
-export function registerAgent(agentName: string, apiKey: string): void {
-  withTemporaryFolder((dir) => {
+export function registerAgent(agentName: string, apiKey: string): Promise<void> {
+  return withTemporaryFolder((dir) => {
     writeFileSync(join(dir, 'agent-card.json'), JSON.stringify(agentCard(agentName)));
     // The CLI insists on a handler file, although the bridge runs its own.
     writeFileSync(join(dir, 'handler.js'), 'export default async () => ({ artifacts: [] });\n');

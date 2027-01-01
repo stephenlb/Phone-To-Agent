@@ -160,8 +160,7 @@ export async function startOnWindows({ command, log }: Settings): Promise<void> 
 export function detachSupervisor(): void {
   const { command, log } = JSON.parse(readFileSync(settingsFile(), 'utf8')) as Settings;
   const output = openSync(log, 'a');
-  const options = { detached: true, windowsHide: true, cwd: homedir(), stdio: ['ignore', output, output] } as const;
-  spawn(command[0]!, [command[1]!, 'supervise'], { ...options, stdio: [...options.stdio] }).unref();
+  spawn(command[0]!, [command[1]!, 'supervise'], { detached: true, windowsHide: true, cwd: homedir(), stdio: ['ignore', output, output] }).unref();
 }
 
 export async function stopOnWindows(): Promise<void> {

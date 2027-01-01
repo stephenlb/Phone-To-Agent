@@ -88,7 +88,7 @@ async function setUp(computerName = hostname().replace(/\.local$/, '')): Promise
   }
   const agentName = `p2a_${nodeRandomBytes(8).toString('hex')}`;
   console.log('Setting up this computer...');
-  registerAgent(agentName, apiKey);
+  await registerAgent(agentName, apiKey);
   store.writeConfig({ agentName, apiKey, computerName, agents: [] });
 }
 
@@ -101,19 +101,23 @@ function wrapperCommand(): string {
   return path.includes(' ') ? `& "${path}"` : path;
 }
 
+const ownCommand = () => [process.execPath, realpathSync(process.argv[1]!)];
+
+const pairedPhones = () => store.listDevices().filter((device) => device.pairedAt);
+
 /** A command that works from anywhere, also without npm's folder in the PATH. */
 function writeWrapper(): void {
   mkdirSync(join(store.dir, 'bin'), { recursive: true, mode: 0o700 });
   if (isWindows) {
     const quote = (text: string) => `"${text.replaceAll('%', '%%')}"`;
-    const command = [process.execPath, realpathSync(process.argv[1]!)].map(quote).join(' ');
+    const command = ownCommand().map(quote).join(' ');
     // Without this, cmd.exe misreads names with letters such as "é".
     const encoding = /^[ -~]*$/.test(command + store.dir) ? '' : '@chcp 65001 >nul\r\n';
     writeFileSync(wrapperFile(), `${encoding}@set ${quote(`P2A_HOME=${store.dir}`)} & ${command} %*\r\n`);
     return;
   }
   const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
-  const command = [process.execPath, realpathSync(process.argv[1]!)].map(quote).join(' ');
+  const command = ownCommand().map(quote).join(' ');
   writeFileSync(wrapperFile(), `#!/bin/sh\nP2A_HOME=${quote(store.dir)} exec ${command} "$@"\n`, { mode: 0o700 });
 }
 
@@ -143,6 +147,7 @@ async function goOnline(): Promise<(() => void) | undefined> {
 }
 
 async function run(): Promise<void> {
+  if (rest[0] === '--background') loadShellEnvironment();
   findAgents(store);
   if (!(await goOnline())) throw new Error('Already running. See: phone-to-agent status');
 }
@@ -210,7 +215,7 @@ async function install(): Promise<void> {
   findAgents(store);
   const { agents } = store.readConfig();
   console.log(`Agents found: ${agents.map((agent) => agent.name).join(', ') || 'none yet. They appear once they are installed'}.`);
-  const isPaired = store.listDevices().some((device) => device.pairedAt);
+  const isPaired = pairedPhones().length > 0;
 
   if (!isBackgroundSupported()) {
     console.log('It cannot run in the background here, so it runs in this terminal. That needs macOS, Windows, or Linux with systemd.');
@@ -234,8 +239,7 @@ async function start(): Promise<void> {
   }
   writeWrapper();
   console.log('Starting in the background...');
-  const command = [process.execPath, realpathSync(process.argv[1]!), 'run', '--background'];
-  await startBackground({ command, path: process.env.PATH ?? '', home: store.dir, log: logFile() });
+  await startBackground({ command: [...ownCommand(), 'run', '--background'], path: process.env.PATH ?? '', home: store.dir, log: logFile() });
   for (let i = 0; i < 60; i++) {
     await sleep(500);
     if ((await readStatus(store.dir)) === 'online') {
@@ -249,11 +253,15 @@ async function start(): Promise<void> {
 
 const logFile = () => join(store.dir, 'bridge.log');
 
+async function waitUntilStopped(): Promise<void> {
+  for (let i = 0; i < 20 && (await readStatus(store.dir)); i++) await sleep(250);
+  if (await readStatus(store.dir)) throw new Error('It is running in a terminal. Stop it there with Ctrl+C first.');
+}
+
 async function stop(): Promise<void> {
   const wasRunning = await readStatus(store.dir);
   await stopBackground();
-  for (let i = 0; i < 20 && (await readStatus(store.dir)); i++) await sleep(250);
-  if (await readStatus(store.dir)) throw new Error('It is running in a terminal. Stop it there with Ctrl+C.');
+  await waitUntilStopped();
   const again = isBackgroundInstalled() && startsAtLogin() ? ' It starts again at the next login; to prevent that: autostart off' : '';
   console.log(`${wasRunning ? 'Stopped.' : 'It was not running.'}${again}`);
 }
@@ -274,11 +282,10 @@ async function uninstall(): Promise<void> {
     if (!/^y/i.test(answer.trim())) return;
   }
   await removeBackground();
-  for (let i = 0; i < 20 && (await readStatus(store.dir)); i++) await sleep(250);
-  if (await readStatus(store.dir)) throw new Error('It is running in a terminal. Stop it there with Ctrl+C first.');
+  await waitUntilStopped();
   if (store.hasConfig()) {
     const { agentName, apiKey } = store.readConfig();
-    if (!unregisterAgent(agentName, apiKey)) {
+    if (!(await unregisterAgent(agentName, apiKey))) {
       console.log(`Could not remove "${agentName}" from your Blocks account. You can do that at https://app.blocks.ai`);
     }
   }
@@ -302,7 +309,7 @@ async function status(): Promise<void> {
   const state = (await readStatus(store.dir)) ?? 'offline';
   const isInBackground = isBackgroundInstalled() && (await isRunningInBackground());
   const atLogin = isBackgroundInstalled() && startsAtLogin();
-  const phones = store.listDevices().filter((device) => device.pairedAt);
+  const phones = pairedPhones();
   if (rest.includes('--json')) {
     const list = agents.map(({ id, name, type, cwd }) => ({ id, name, type, cwd }));
     const devices = phones.map(({ id, name, pairedAt }) => ({ id, name, pairedAt }));
@@ -407,7 +414,7 @@ async function addComputer(): Promise<void> {
   const [destination] = positionals;
   if (!destination || positionals.length > 1) throw new Error('Use: phone-to-agent add-computer <user@server> [--name <name>]');
   const { apiKey } = store.readConfig();
-  const phones = store.listDevices().filter((device) => device.pairedAt);
+  const phones = pairedPhones();
   if (!phones.length) throw new Error('Pair a phone with this computer first. Run: phone-to-agent pair');
   if (!(await readStatus(store.dir))) throw new Error('This computer is offline, so it cannot tell your phone. Run: phone-to-agent start');
 
@@ -427,7 +434,6 @@ async function addComputer(): Promise<void> {
 
 /** The other side of `add-computer`: runs on the new computer, and is not for users. */
 async function joinAccount(): Promise<void> {
-  const answer = (result: JoinResult) => process.stdout.write(`${JOIN_RESULT}${JSON.stringify(result)}\n`);
   let input = '';
   for await (const data of process.stdin) input += data;
   const request = JSON.parse(input) as JoinRequest;
@@ -450,7 +456,8 @@ async function joinAccount(): Promise<void> {
   installSkill();
   const { agents, computerName } = store.readConfig();
   const codes = Array.from({ length: Math.min(request.phones, 50) }, () => createCode(INVITATION_DAYS * 24 * 60).code);
-  answer({ computerName, codes, agents: agents.map((agent) => agent.name) });
+  const result: JoinResult = { computerName, codes, agents: agents.map((agent) => agent.name) };
+  console.log(`${JOIN_RESULT}${JSON.stringify(result)}`);
 }
 
 function devices(): void {
@@ -523,20 +530,13 @@ const commands: Record<string, () => void | Promise<void>> = {
   install,
   uninstall,
   status,
-  start: () => {
-    // Services that were installed by earlier versions use this.
-    if (rest[0] !== '--background') return start();
-    loadShellEnvironment();
-    return run();
-  },
+  // Services that were installed by earlier versions use "start --background".
+  start: () => (rest[0] === '--background' ? run() : start()),
   stop,
   restart: start,
   autostart: () => autostart(rest[0]),
   logs,
-  run: () => {
-    if (rest[0] === '--background') loadShellEnvironment();
-    return run();
-  },
+  run,
   pair: () => pair(),
   'pairing-page': showPairingPage,
   'add-computer': addComputer,

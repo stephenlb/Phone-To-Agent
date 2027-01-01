@@ -6,6 +6,7 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { SessionState } from '@phone-to-agent/protocol';
 import WebSocket from 'ws';
 import { isWindows } from './windows.ts';
@@ -136,9 +137,7 @@ export const sendToCodex = (session: string, text: string) =>
     });
     await startTurn(server, session, text);
     // So that the phone does not see it as idle right after this.
-    let timer: NodeJS.Timeout | undefined;
-    await Promise.race([started, server.lost.catch(() => {}), new Promise((resolve) => (timer = setTimeout(resolve, START_MS)))]);
-    clearTimeout(timer);
+    await Promise.race([started, server.lost.catch(() => {}), sleep(START_MS, undefined, { ref: false })]);
   });
 
 export const stopCodex = (session: string) => withServer((server) => interrupt(server, session));

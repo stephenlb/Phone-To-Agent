@@ -232,7 +232,6 @@ export class Connection {
   ): Promise<BridgeResult> {
     const opener = new ReplyOpener(this.key, pending);
     let stopped = false;
-    let offline = false;
     const stop = () => {
       stopped = true;
       session.cancel().catch(() => {});
@@ -247,7 +246,6 @@ export class Connection {
     gaveUp.catch(() => {});
     const timer = detectOffline
       ? setTimeout(() => {
-          offline = true;
           session.cancel().catch(() => {});
           giveUp(new OfflineError());
         }, OFFLINE_AFTER_MS)
@@ -294,7 +292,7 @@ export class Connection {
       }
       if (stopped || terminal.state === 'canceled') throw new StoppedError();
       const reason = String(terminal.error ?? terminal.reason ?? '');
-      if (offline || reason.includes('agent_unavailable')) throw new OfflineError();
+      if (reason.includes('agent_unavailable')) throw new OfflineError();
       throw new Error(reason || 'The computer could not handle the request.');
     } finally {
       clearTimeout(timer);
