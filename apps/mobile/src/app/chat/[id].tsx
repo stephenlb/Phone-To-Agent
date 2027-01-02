@@ -8,12 +8,14 @@ import { ApprovalCard } from '../../components/approval-card';
 import { PictureRow, usePictures } from '../../components/pictures';
 import { Markdown } from '../../components/markdown';
 import { Appear, Dots, Springy } from '../../components/motion';
+import { MicrophoneIcon, VoiceRecorder } from '../../components/voice';
 import { showError } from '../../lib/dialogs';
 import {
   type AttachedSession, chatActivity, interruptSession, leaveChat, type Message,
   sendMessage, setOpenChat, stopCurrent, stopMessage, typeInSession, unqueueInSession, useStore,
 } from '../../lib/store';
 import { column, useIsWide, useTheme } from '../../lib/theme';
+import { canListen, listen, type Listening } from '../../lib/voice';
 
 // Approximate native header height, which the keyboard offset must include.
 const HEADER = Platform.select({ ios: 44, android: 56, default: 0 });
@@ -29,6 +31,8 @@ export default function ChatScreen() {
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const [draft, setDraft] = useState('');
   const [typing, setTyping] = useState(false);
+  const [voice, setVoice] = useState<Listening>();
+  const [isFinishing, setFinishing] = useState(false);
   const pictures = usePictures(computer?.id);
   // Only messages that arrive while the chat is on screen move into place.
   const seen = useRef<Set<string>>(null);
@@ -39,12 +43,20 @@ export default function ChatScreen() {
     if (Platform.OS !== 'web' || !input.current) return;
     const { style, scrollHeight } = resetHeight(input.current as unknown as HTMLTextAreaElement);
     style.height = `${scrollHeight}px`;
-  }, [draft]);
+  }, [draft, voice]); // the field is new after a recording
   useFocusEffect(
     useCallback(() => {
       setOpenChat(id);
       return () => leaveChat(id);
     }, [id]),
+  );
+
+  // Leaving the chat ends the recording.
+  useFocusEffect(
+    useCallback(() => () => {
+      voice?.cancel();
+      setVoice((current) => (current === voice ? undefined : current)); // this also runs when a recording starts
+    }, [voice]),
   );
 
   if (!chat) return <Text style={[styles.hint, { color: theme.muted }]}>This chat no longer exists.</Text>;
@@ -53,13 +65,15 @@ export default function ChatScreen() {
   const isFollowing = chat.session?.isFollowing === true;
   const live = isFollowing && chat.session?.canType ? chat.session : undefined;
   const working = live ? live.state !== 'open' : chatActivity(chat) !== 'idle';
-  const canSend = (!working || computer?.canQueue === true) && !typing && !pictures.isBusy && (draft.trim() !== '' || pictures.ready.length > 0);
+  const canSubmit = (!working || computer?.canQueue === true) && !typing && !pictures.isBusy;
+  const canSend = canSubmit && (draft.trim() !== '' || pictures.ready.length > 0);
   // The list is inverted, so the latest comes first.
   const messages = [...chat.messages, ...(isFollowing ? (chat.session?.queued ?? []) : []).flatMap(showQueued)].reverse();
 
   const send = () => {
-    if (!canSend) return;
-    const text = draft.trim();
+    if (canSend) submit(draft.trim());
+  };
+  const submit = (text: string) => {
     const attached = pictures.ready;
     setDraft('');
     pictures.clear();
@@ -72,6 +86,32 @@ export default function ChatScreen() {
         showError('Not sent', error);
       })
       .finally(() => setTyping(false));
+  };
+  const record = () => {
+    try {
+      setVoice(listen((spoken, error) => {
+        setVoice(undefined);
+        addToDraft(spoken); // so that nothing is lost
+        if (error) showError('Recording stopped', error);
+      }));
+    } catch (error) {
+      showError('Could not record', error);
+    }
+  };
+  const addToDraft = (spoken: string) => setDraft((draft) => (draft && spoken ? `${draft.trimEnd()} ${spoken}` : draft || spoken));
+  const cancelRecording = () => {
+    voice?.cancel();
+    setVoice(undefined);
+  };
+  /** Sends what was said, after what was already in the text field. */
+  const sendRecording = async () => {
+    if (!voice || !canSubmit) return;
+    setFinishing(true);
+    const spoken = await voice.finish();
+    setFinishing(false);
+    setVoice(undefined);
+    if (spoken) submit(`${draft.trim()} ${spoken}`.trim());
+    else showError('Nothing to send', new Error('No words were recognized. Try again, a little closer to the microphone.'));
   };
   /** With a keyboard, Enter sends and Shift+Enter starts a new line. Phones keep Enter for new lines. */
   const sendOnEnter = (event: { nativeEvent: object; preventDefault: () => void }) => {
@@ -157,44 +197,55 @@ export default function ChatScreen() {
       <View style={[styles.bottom, { paddingBottom: insets.bottom + 10 }]}>
         <PictureRow pictures={pictures} />
         <View style={[styles.composer, { backgroundColor: theme.card, borderColor: theme.border }]}>
-          {computer?.canAttach && (
-            <Springy
-              accessibilityLabel="Attach pictures"
-              disabled={pictures.isFull}
-              hitSlop={4}
-              onPress={pictures.pick}
-              style={[styles.send, { backgroundColor: theme.raised, opacity: pictures.isFull ? 0.4 : 1 }]}
-            >
-              <Text style={[styles.attachIcon, { color: theme.text }]}>＋</Text>
-            </Springy>
-          )}
-          <TextInput
-            ref={input}
-            multiline
-            rows={Platform.OS === 'web' ? 1 : undefined}
-            value={draft}
-            onChangeText={setDraft}
-            onKeyPress={Platform.OS === 'web' && isWide ? sendOnEnter : undefined}
-            placeholder={`Message ${chat.agentName}`}
-            placeholderTextColor={theme.muted}
-            accessibilityLabel="Message"
-            style={[styles.input, { color: theme.text }]}
-          />
-          {working && (
-            <Springy accessibilityLabel="Stop" hitSlop={4} onPress={stop} style={[styles.send, { backgroundColor: theme.text }]}>
-              <View style={[styles.stopIcon, { backgroundColor: theme.background }]} />
-            </Springy>
-          )}
-          {(!working || canSend) && (
-            <Springy
-              accessibilityLabel={working ? 'Add to queue' : 'Send'}
-              disabled={!canSend}
-              hitSlop={4}
-              onPress={send}
-              style={[styles.send, { backgroundColor: canSend ? theme.accent : theme.raised }]}
-            >
-              <Text style={[styles.sendIcon, { color: canSend ? theme.onAccent : theme.muted }]}>↑</Text>
-            </Springy>
+          {voice ? (
+            <VoiceRecorder voice={voice} canSend={canSubmit} isFinishing={isFinishing} onCancel={cancelRecording} onSend={sendRecording} />
+          ) : (
+            <>
+              {computer?.canAttach && (
+                <Springy
+                  accessibilityLabel="Attach pictures"
+                  disabled={pictures.isFull}
+                  hitSlop={4}
+                  onPress={pictures.pick}
+                  style={[styles.send, { backgroundColor: theme.raised, opacity: pictures.isFull ? 0.4 : 1 }]}
+                >
+                  <Text style={[styles.attachIcon, { color: theme.text }]}>＋</Text>
+                </Springy>
+              )}
+              <TextInput
+                ref={input}
+                multiline
+                rows={Platform.OS === 'web' ? 1 : undefined}
+                value={draft}
+                onChangeText={setDraft}
+                onKeyPress={Platform.OS === 'web' && isWide ? sendOnEnter : undefined}
+                placeholder={`Message ${chat.agentName}`}
+                placeholderTextColor={theme.muted}
+                accessibilityLabel="Message"
+                style={[styles.input, { color: theme.text }]}
+              />
+              {canListen && (
+                <Springy accessibilityLabel="Record a message" disabled={typing} hitSlop={4} onPress={record} style={[styles.send, { backgroundColor: theme.raised }]}>
+                  <MicrophoneIcon color={theme.text} />
+                </Springy>
+              )}
+              {working && (
+                <Springy accessibilityLabel="Stop" hitSlop={4} onPress={stop} style={[styles.send, { backgroundColor: theme.text }]}>
+                  <View style={[styles.stopIcon, { backgroundColor: theme.background }]} />
+                </Springy>
+              )}
+              {(!working || canSend) && (
+                <Springy
+                  accessibilityLabel={working ? 'Add to queue' : 'Send'}
+                  disabled={!canSend}
+                  hitSlop={4}
+                  onPress={send}
+                  style={[styles.send, { backgroundColor: canSend ? theme.accent : theme.raised }]}
+                >
+                  <Text style={[styles.sendIcon, { color: canSend ? theme.onAccent : theme.muted }]}>↑</Text>
+                </Springy>
+              )}
+            </>
           )}
         </View>
       </View>

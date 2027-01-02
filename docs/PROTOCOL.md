@@ -99,6 +99,10 @@ it, so the page's policy allows no other code, and connections only to Blocks. Y
 push to this repository, to deliver the right page. The pairing code is in the part of the link after "#", which browsers
 do not send, and the page removes it from the address.
 
+**Voice input is an exception.** The browser's own speech to text may send the audio to the maker of the browser, such as
+Google or Apple, before the app gets the text. The app itself neither stores nor sends audio. The resulting message is
+encrypted like any other. Nothing is recorded unless you tap the microphone.
+
 **Coding agents** that manage the service do not get to see pairing codes. The code is shown on a page on the computer
 itself, or in the user's own terminal.
 

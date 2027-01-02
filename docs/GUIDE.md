@@ -6,6 +6,7 @@ Everything beyond the [quick start](../README.md).
 - [Servers, and more computers](#servers-and-more-computers)
 - [Sessions that are already running](#sessions-that-are-already-running)
 - [Show your agent a picture](#show-your-agent-a-picture)
+- [Speak instead of typing](#speak-instead-of-typing)
 - [See the screen of your computer](#see-the-screen-of-your-computer)
 - [When an agent needs you](#when-an-agent-needs-you)
 - [Several messages at once](#several-messages-at-once)
@@ -64,6 +65,17 @@ encrypted, which takes a few seconds each. Location and camera details are left 
 | Other agents | The message names the file. Whether they can look at it depends on the agent and its model |
 
 The computer keeps them for a week or longer, in `~/.phone-to-agent/attachments`, and deletes them when you remove the phone.
+
+## Speak instead of typing
+
+Tap the microphone next to the message and speak. You see a waveform, not the words. **↑** sends what you said, after any
+text that was already in the field, and **×** throws the recording away. If you leave the app while recording, the words
+up to then are put in the text field.
+
+Your browser turns the speech into text, in the language of the browser. Many browsers send the audio to their maker for
+this, for example to Google or Apple. See [security](PROTOCOL.md#what-is-protected). Without a microphone button, your browser
+has no speech to text. If it says that it is not available, which can happen in the home screen app on an iPhone, use the
+microphone on the keyboard.
 
 ## See the screen of your computer
 
