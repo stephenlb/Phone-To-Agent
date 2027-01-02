@@ -54,9 +54,21 @@ It keeps running in the background and starts again when you log in. Your comput
 - **Queue up work.** Send several messages and close the app. They run one after the other.
 - **Bring every computer.** Your Mac, Linux, and Windows computers and your servers, all in one app.
 
-Works with **Claude**, **Codex**, **OpenCode**, **Pi**, **Oh My Pi (OMP)**, **Freebuff**, and
-[your own agent](docs/AGENTS.md#custom-agents). Some features [depend on the agent](docs/AGENTS.md) or
-[on the system](docs/GUIDE.md#good-to-know).
+### Works with your agents
+
+<table>
+<tr>
+<td align="center"><a href="docs/AGENTS.md"><img src="docs/images/agents/claude.svg" alt="" width="48" height="48"><br>Claude</a></td>
+<td align="center"><a href="docs/AGENTS.md"><img src="docs/images/agents/codex.svg" alt="" width="48" height="48"><br>Codex</a></td>
+<td align="center"><a href="docs/AGENTS.md"><img src="docs/images/agents/opencode.svg" alt="" width="48" height="48"><br>OpenCode</a></td>
+<td align="center"><a href="docs/AGENTS.md"><img src="docs/images/agents/pi.svg" alt="" width="48" height="48"><br>Pi</a></td>
+<td align="center"><a href="docs/AGENTS.md"><img src="docs/images/agents/omp.svg" alt="" width="48" height="48"><br>Oh My Pi (OMP)</a></td>
+<td align="center"><a href="docs/AGENTS.md"><img src="docs/images/agents/freebuff.png" alt="" width="48" height="48"><br>Freebuff</a></td>
+<td align="center"><a href="docs/AGENTS.md#custom-agents"><img src="docs/images/agents/custom.svg" alt="" width="48" height="48"><br>Your own agent</a></td>
+</tr>
+</table>
+
+Some features [depend on the agent](docs/AGENTS.md) or [on the system](docs/GUIDE.md#good-to-know).
 
 ## Just ask your agent
 

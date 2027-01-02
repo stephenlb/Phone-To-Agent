@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" role="img" aria-label="OpenCode">
+  <rect x=".5" y=".5" width="39" height="39" rx="8" fill="#121117" stroke="#8b8b96" stroke-opacity=".35"/>
+  <g transform="translate(6.8 6.8) scale(1.1)" fill="#fff" fill-rule="evenodd"><path d="M16 6H8v12h8V6zm4 16H4V2h16v20z"/></g>
+</svg>
